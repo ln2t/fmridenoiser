@@ -349,6 +349,7 @@ def run_denoising_pipeline(
                     config.high_pass,
                     config.low_pass,
                     config.zscore,
+                    config.detrend,
                     denoised_path,
                     logger,
                     overwrite=config.overwrite,

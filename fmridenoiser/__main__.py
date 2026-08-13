@@ -125,6 +125,9 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     if hasattr(args, 'zscore') and args.zscore:
         config.zscore = True
 
+    if hasattr(args, 'detrend') and args.detrend:
+        config.detrend = True
+
     if hasattr(args, 'overwrite') and args.overwrite:
         config.overwrite = True
 

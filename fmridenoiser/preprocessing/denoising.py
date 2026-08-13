@@ -20,6 +20,7 @@ def denoise_image(
     high_pass: Optional[float],
     low_pass: Optional[float],
     zscore: bool,
+    detrend: bool,
     output_path: Path,
     logger: logging.Logger,
     t_r: Optional[float] = None,
@@ -38,6 +39,7 @@ def denoise_image(
         high_pass: High-pass filter cutoff in Hz, or None to disable
         low_pass: Low-pass filter cutoff in Hz, or None to disable
         zscore: Whether to z-score voxel time series during denoising
+        detrend: Whether to detrend voxel time series during denoising
         output_path: Path for denoised output
         logger: Logger instance
         t_r: Repetition time in seconds (will be read from JSON if None)
@@ -70,6 +72,7 @@ def denoise_image(
                 high_pass=high_pass,
                 low_pass=low_pass,
                 standardized=zscore,
+                detrended=detrend,
                 logger=logger,
             )
             _save_regressors_outputs(
@@ -104,7 +107,7 @@ def denoise_image(
         clean_kwargs = {
             'confounds': confounds,
             'standardize': 'zscore_sample' if zscore else False,
-            'detrend': True,
+            'detrend': detrend,
             't_r': t_r,
         }
         if high_pass is not None:
@@ -123,9 +126,10 @@ def denoise_image(
             filter_desc.append("no temporal filtering")
 
         logger.debug(
-            "  Applied: %s, standardize=%s, detrend=True",
+            "  Applied: %s, standardize=%s, detrend=%s",
             ", ".join(filter_desc),
             "zscore_sample" if zscore else "False",
+            "True" if detrend else "False",
         )
         
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +142,7 @@ def denoise_image(
             'HighPass_Hz': high_pass,
             'LowPass_Hz': low_pass,
             'Standardized': zscore,
-            'Detrended': True,
+            'Detrended': detrend,
             'RepetitionTime': t_r
         }
 
@@ -274,6 +278,7 @@ def _validate_existing_denoised_file(
     high_pass: Optional[float],
     low_pass: Optional[float],
     standardized: bool,
+    detrended: bool,
     logger: logging.Logger,
 ) -> None:
     """Validate that existing denoised file matches current parameters."""
@@ -299,12 +304,14 @@ def _validate_existing_denoised_file(
         'HighPass_Hz': high_pass,
         'LowPass_Hz': low_pass,
         'Standardized': standardized,
+        'Detrended': detrended,
     }
     
     existing_confounds = sorted(existing_params.get('Confounds', []))
     existing_high_pass = existing_params.get('HighPass_Hz')
     existing_low_pass = existing_params.get('LowPass_Hz')
     existing_standardized = existing_params.get('Standardized')
+    existing_detrended = existing_params.get('Detrended')
     
     mismatches = []
     if existing_confounds != expected_params['Confounds']:
@@ -316,6 +323,10 @@ def _validate_existing_denoised_file(
     if existing_standardized != expected_params['Standardized']:
         mismatches.append(
             f"  - Standardized: existing={existing_standardized}, requested={expected_params['Standardized']}"
+        )
+    if existing_detrended != expected_params['Detrended']:
+        mismatches.append(
+            f"  - Detrended: existing={existing_detrended}, requested={expected_params['Detrended']}"
         )
     
     if mismatches:

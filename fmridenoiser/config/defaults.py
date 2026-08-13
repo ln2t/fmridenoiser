@@ -67,6 +67,7 @@ class DenoisingConfig:
         high_pass: High-pass filter cutoff in Hz (optional)
         low_pass: Low-pass filter cutoff in Hz (optional)
         zscore: Whether to z-score voxel time series during denoising
+        detrend: Whether to detrend voxel time series during denoising
         ica_aroma: Use ICA-AROMA denoised files
         harmonize_geometry: Check geometry across all functional images and
             resample to a reference geometry when needed
@@ -92,6 +93,7 @@ class DenoisingConfig:
     high_pass: Optional[float] = None
     low_pass: Optional[float] = None
     zscore: bool = False
+    detrend: bool = False
     ica_aroma: bool = False
     harmonize_geometry: bool = False
     reference_functional_file: str = "first_functional_file"
