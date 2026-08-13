@@ -55,11 +55,10 @@ def create_parser() -> argparse.ArgumentParser:
 
     {Colors.BOLD}Workflow:{Colors.END}
       1. Discover preprocessed fMRI files from fMRIPrep
-      2. Check geometric consistency across subjects
-      3. Resample to common space if needed
-      4. Apply denoising (confound regression + bandpass filtering)
-      5. Optionally apply FD-based temporal censoring
-      6. Save BIDS-compliant denoised outputs with JSON sidecars
+            2. Optionally harmonize image geometry across subjects
+            3. Apply denoising (confound regression + bandpass filtering)
+            4. Optionally apply FD-based temporal censoring
+            5. Save BIDS-compliant denoised outputs with JSON sidecars
     """)
 
     epilog = textwrap.dedent(f"""
@@ -71,6 +70,10 @@ def create_parser() -> argparse.ArgumentParser:
 
       {Colors.YELLOW}# Denoise all subjects with default settings{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant
+
+        {Colors.YELLOW}# Enable geometry harmonization{Colors.END}
+        fmridenoiser /data/bids /data/derivatives/denoised participant \
+            --harmonize-geometry
 
       {Colors.YELLOW}# Denoise a specific subject{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \\
@@ -287,6 +290,14 @@ def create_parser() -> argparse.ArgumentParser:
     # =========================================================================
     preproc = parser.add_argument_group(
         f'{Colors.BOLD}Denoising Options{Colors.END}'
+    )
+
+    preproc.add_argument(
+        "--harmonize-geometry", "--harmonize",
+        action="store_true",
+        dest="harmonize_geometry",
+        help="Check geometric consistency across all functional images and "
+             "resample mismatches to a reference geometry. Disabled by default.",
     )
 
     preproc.add_argument(

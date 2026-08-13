@@ -364,12 +364,22 @@ class DenoisingReportGenerator:
         </div>'''
 
     def _build_resampling_section(self) -> str:
-        self.toc_items.append(("resampling", "Resampling"))
+        self.toc_items.append(("resampling", "Geometry Harmonization"))
+
+        if not getattr(self.config, 'harmonize_geometry', False):
+            return '''
+            <div class="section" id="resampling">
+                <h2>3. Geometry Harmonization</h2>
+                <div class="alert alert-info">
+                    <span>&#8505;</span>
+                    <span>Geometry harmonization was not requested for this run.</span>
+                </div>
+            </div>'''
 
         if not self.resampling_info or not self.resampling_info.get('resampled'):
             return '''
             <div class="section" id="resampling">
-                <h2>3. Resampling</h2>
+                <h2>3. Geometry Harmonization</h2>
                 <div class="alert alert-success">
                     <span>&#10003;</span>
                     <span>All images have consistent geometry - no resampling needed.</span>
@@ -384,7 +394,7 @@ class DenoisingReportGenerator:
 
         return f'''
         <div class="section" id="resampling">
-            <h2>3. Resampling</h2>
+            <h2>3. Geometry Harmonization</h2>
             <div class="alert alert-info">
                 <span>&#8505;</span>
                 <span>Images were resampled to match reference geometry.</span>

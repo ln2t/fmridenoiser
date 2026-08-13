@@ -16,7 +16,7 @@ fmridenoiser applies denoising (confound regression + temporal filtering) and op
 
 - **9 predefined denoising strategies** based on neuroimaging best practices (Wang et al. 2024)
 - **FD-based motion censoring** with configurable threshold, extension, and segment filtering (scrubbing)
-- **Geometric consistency** checking and resampling across subjects
+- **Optional geometric harmonization** across subjects when enabled
 - **Automatic brain mask resampling** to reference geometry when functional images are resampled
 - **BIDS-compliant** outputs with JSON sidecars for provenance tracking
 - **HTML quality reports** with denoising histograms, confound time series, and FD traces
@@ -37,6 +37,9 @@ pip install -e .
 ```bash
 # Basic denoising with a predefined strategy
 fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy csfwm_6p
+
+# Enable geometry harmonization when datasets mix voxel sizes or FOVs
+fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy csfwm_6p --harmonize-geometry
 
 # Process a specific subject
 fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --participant-label 01 --strategy minimal
@@ -164,6 +167,9 @@ high_pass: 0.01
 low_pass: 0.08
 ica_aroma: false
 
+# Optional geometry harmonization across the full dataset
+harmonize_geometry: false
+
 # Reference anatomy for resampling
 reference_functional_file: "first_functional_file"
 
@@ -204,6 +210,7 @@ censoring:
 | `high_pass` | float | 0.01 | High-pass filter cutoff in Hz |
 | `low_pass` | float | 0.08 | Low-pass filter cutoff in Hz |
 | `ica_aroma` | boolean | false | Use ICA-AROMA denoised files instead of raw fMRIPrep outputs |
+| `harmonize_geometry` | boolean | false | Check all functional images for geometric differences and resample to a reference geometry when needed |
 | `reference_functional_file` | string | "first_functional_file" | Reference image for resampling ("first_functional_file" or path) |
 | `overwrite` | boolean | false | Re-denoise files even if they already exist |
 
@@ -379,14 +386,14 @@ Temporal censoring (volume removal) is applied **after** denoising. Denoising vi
 
 ## Brain Mask Handling
 
-Brain masks from fMRIPrep are copied to the output directory for quality assurance and downstream analysis. When geometric inconsistencies are detected across the dataset (varying voxel dimensions or field of view), the following sequence is applied:
+Brain masks from fMRIPrep are copied to the output directory for quality assurance and downstream analysis. When `--harmonize-geometry` is enabled and geometric inconsistencies are detected across the dataset (varying voxel dimensions or field of view), the following sequence is applied:
 
 1. **Functional images** are resampled to a reference geometry
 2. **Brain masks** are automatically resampled on-the-fly to match the reference geometry using nearest-neighbor interpolation
 3. Both resampled images and masks maintain **binary integrity** (values remain 0 or 1 after resampling)
 4. Copied masks are **resampled in-place** (original fMRIPrep masks are never modified)
 
-This ensures spatial consistency between your functional data and brain masks, which is critical for:
+This ensures spatial consistency between your functional data and brain masks when harmonization is enabled, which is critical for:
 - **Connectivity analysis** (downstream tools like connectomix)
 - **Group-level statistics** (requires aligned geometries)
 - **Quality control** (masked reports accurately reflect processed data)

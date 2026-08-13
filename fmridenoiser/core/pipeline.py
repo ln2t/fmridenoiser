@@ -183,28 +183,35 @@ def run_denoising_pipeline(
                 )
                 logger.info(f"Found {len(extra_regressor_files[source_key])} {source_key} regressor file(s)")
 
-        # === Step 3: Geometric consistency check ===
-        log_section(logger, "Geometric Consistency")
+        # === Step 3: Geometric harmonization (optional) ===
+        log_section(logger, "Geometry Harmonization")
 
-        all_func_files = _get_all_functional_files(layout, entities, logger)
+        reference_path = None
+        reference_img = None
+        is_consistent = True
 
-        if config.reference_functional_file == "first_functional_file":
-            reference_path = Path(all_func_files[0])
-            reference_img = nib.load(reference_path)
-            logger.info(f"Using first functional file as reference: {reference_path.name}")
+        if config.harmonize_geometry:
+            all_func_files = _get_all_functional_files(layout, entities, logger)
+
+            if config.reference_functional_file == "first_functional_file":
+                reference_path = Path(all_func_files[0])
+                reference_img = nib.load(reference_path)
+                logger.info(f"Using first functional file as reference: {reference_path.name}")
+            else:
+                reference_path = Path(config.reference_functional_file)
+                reference_img = nib.load(reference_path)
+                logger.info(f"Using custom reference: {reference_path}")
+
+            is_consistent, geometries = check_geometric_consistency(
+                all_func_files, logger, reference_file=reference_path
+            )
+
+            if not is_consistent:
+                ref_shape = reference_img.shape[:3]
+                ref_voxel = [float(reference_img.header.get_zooms()[i]) for i in range(3)]
+                logger.info(f"Reference geometry: shape={ref_shape}, voxel size={ref_voxel} mm")
         else:
-            reference_path = Path(config.reference_functional_file)
-            reference_img = nib.load(reference_path)
-            logger.info(f"Using custom reference: {reference_path}")
-
-        is_consistent, geometries = check_geometric_consistency(
-            all_func_files, logger, reference_file=reference_path
-        )
-
-        if not is_consistent:
-            ref_shape = reference_img.shape[:3]
-            ref_voxel = [float(reference_img.header.get_zooms()[i]) for i in range(3)]
-            logger.info(f"Reference geometry: shape={ref_shape}, voxel size={ref_voxel} mm")
+            logger.info("Geometry harmonization disabled; functional images will be processed as-is.")
 
         # === Step 4: Process each functional file ===
         log_section(logger, "Processing")
@@ -238,7 +245,7 @@ def run_denoising_pipeline(
                     fmriprep_dir, output_dir, 
                     current_subject, current_session, 
                     outputs, logger,
-                    reference_img=reference_img if not is_consistent else None
+                    reference_img=reference_img if config.harmonize_geometry and not is_consistent else None
                 )
             
             current_subject = subject_id
@@ -246,7 +253,7 @@ def run_denoising_pipeline(
 
             with timer(logger, f"  Subject {file_entities.get('sub', 'unknown')}"):
                 # --- Resample if needed ---
-                if not is_consistent:
+                if config.harmonize_geometry and not is_consistent:
                     resampled_path = _get_output_path(
                         output_dir, file_entities, "resampled", "bold", ".nii.gz",
                         label=config.label, subfolder="func"
@@ -398,7 +405,7 @@ def run_denoising_pipeline(
                 fmriprep_dir, output_dir,
                 current_subject, current_session,
                 outputs, logger,
-                reference_img=reference_img if not is_consistent else None
+                reference_img=reference_img if config.harmonize_geometry and not is_consistent else None
             )
 
         # === Summary ===
@@ -644,6 +651,9 @@ def _build_cli_command(
 
     if config.low_pass:
         parts.append(f"--low-pass {config.low_pass}")
+
+    if config.harmonize_geometry:
+        parts.append("--harmonize-geometry")
 
     if config.censoring.enabled:
         c = config.censoring

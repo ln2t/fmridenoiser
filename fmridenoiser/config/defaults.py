@@ -67,6 +67,8 @@ class DenoisingConfig:
         high_pass: High-pass filter cutoff in Hz
         low_pass: Low-pass filter cutoff in Hz
         ica_aroma: Use ICA-AROMA denoised files
+        harmonize_geometry: Check geometry across all functional images and
+            resample to a reference geometry when needed
         reference_functional_file: Reference image path or "first_functional_file"
         overwrite: Whether to re-denoise if files exist
         extra_regressors: Dict mapping derivative source keys to regressor column names
@@ -93,6 +95,7 @@ class DenoisingConfig:
     high_pass: float = 0.01
     low_pass: float = 0.08
     ica_aroma: bool = False
+    harmonize_geometry: bool = False
     reference_functional_file: str = "first_functional_file"
     overwrite: bool = False
     

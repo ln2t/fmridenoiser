@@ -114,6 +114,9 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
         config.label = args.label
 
     # CLI overrides for denoising
+    if hasattr(args, 'harmonize_geometry') and args.harmonize_geometry:
+        config.harmonize_geometry = True
+
     if args.high_pass is not None:
         config.high_pass = args.high_pass
 
