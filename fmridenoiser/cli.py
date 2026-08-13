@@ -48,6 +48,7 @@ def create_parser() -> argparse.ArgumentParser:
     {Colors.BOLD}Description:{Colors.END}
       fmridenoiser applies denoising (confound regression + temporal filtering)
             to fMRI data preprocessed with fMRIPrep. Temporal filtering is optional.
+                        Z-scoring is optional and disabled by default (enable with --zscore).
             It can also perform FD-based temporal censoring (motion scrubbing).
 
       Output denoised files are BIDS-compliant and can be used as input to
@@ -82,6 +83,10 @@ def create_parser() -> argparse.ArgumentParser:
       {Colors.YELLOW}# Bandpass filtering{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --high-pass 0.008 --low-pass 0.1
+
+      {Colors.YELLOW}# Enable z-scoring during denoising{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --zscore
 
         {Colors.YELLOW}# Enable geometry harmonization{Colors.END}
         fmridenoiser /data/bids /data/derivatives/denoised participant \
@@ -336,6 +341,12 @@ def create_parser() -> argparse.ArgumentParser:
         type=float,
         dest="low_pass",
         help="Low-pass filter cutoff in Hz. If omitted, low-pass filtering is disabled.",
+    )
+
+    preproc.add_argument(
+        "--zscore",
+        action="store_true",
+        help="Z-score voxel time series during denoising. Disabled by default.",
     )
 
     preproc.add_argument(

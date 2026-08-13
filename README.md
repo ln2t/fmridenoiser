@@ -47,6 +47,9 @@ fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --partic
 # With FD-based motion censoring
 fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy csfwm_6p --fd-threshold 0.5
 
+# Enable z-scoring during denoising (disabled by default)
+fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy csfwm_6p --zscore
+
 # Using scrubbing5 strategy (includes FD censoring)
 fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy scrubbing5
 
@@ -165,6 +168,7 @@ confounds:
 
 high_pass: 0.01
 low_pass: 0.08
+zscore: false
 ica_aroma: false
 
 # Optional geometry harmonization across the full dataset
@@ -209,6 +213,7 @@ censoring:
 | `confounds` | list | [] | Confound column names to regress out. Supports wildcards (e.g., `a_comp_cor_*`). If omitted and no strategy is selected, no regressors are used. |
 | `high_pass` | float | null | High-pass filter cutoff in Hz. If unset, high-pass filtering is disabled |
 | `low_pass` | float | null | Low-pass filter cutoff in Hz. If unset, low-pass filtering is disabled |
+| `zscore` | boolean | false | Apply z-scoring to voxel time series during denoising |
 | `ica_aroma` | boolean | false | Use ICA-AROMA denoised files instead of raw fMRIPrep outputs |
 | `harmonize_geometry` | boolean | false | Check all functional images for geometric differences and resample to a reference geometry when needed |
 | `reference_functional_file` | string | "first_functional_file" | Reference image for resampling ("first_functional_file" or path) |

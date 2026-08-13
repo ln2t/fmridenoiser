@@ -122,6 +122,9 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     if args.low_pass is not None:
         config.low_pass = args.low_pass
 
+    if hasattr(args, 'zscore') and args.zscore:
+        config.zscore = True
+
     if hasattr(args, 'overwrite') and args.overwrite:
         config.overwrite = True
 
