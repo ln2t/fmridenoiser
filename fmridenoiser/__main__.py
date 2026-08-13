@@ -18,8 +18,7 @@ def main():
     args = parser.parse_args()
 
     # Setup logging
-    log_level = logging.DEBUG if args.verbose else logging.INFO
-    logger = setup_logging(log_level)
+    logger = setup_logging(args.verbose)
 
     try:
         # Build config from args and config file

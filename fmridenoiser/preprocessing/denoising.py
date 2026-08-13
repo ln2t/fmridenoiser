@@ -84,7 +84,7 @@ def denoise_image(
         img = nib.load(img_path)
         clean_kwargs = {
             'confounds': confounds,
-            'standardize': True,
+            'standardize': 'zscore_sample',
             'detrend': True,
             't_r': t_r,
         }
@@ -103,7 +103,7 @@ def denoise_image(
         if not filter_desc:
             filter_desc.append("no temporal filtering")
 
-        logger.debug("  Applied: %s, standardize=True, detrend=True", ", ".join(filter_desc))
+        logger.debug("  Applied: %s, standardize=zscore_sample, detrend=True", ", ".join(filter_desc))
         
         output_path.parent.mkdir(parents=True, exist_ok=True)
         cleaned.to_filename(str(output_path))
