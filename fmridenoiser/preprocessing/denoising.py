@@ -16,8 +16,8 @@ def denoise_image(
     img_path: Path,
     confounds_path: Path,
     confound_names: List[str],
-    high_pass: float,
-    low_pass: float,
+    high_pass: Optional[float],
+    low_pass: Optional[float],
     output_path: Path,
     logger: logging.Logger,
     t_r: Optional[float] = None,
@@ -32,8 +32,8 @@ def denoise_image(
         img_path: Path to functional image
         confounds_path: Path to confounds TSV file
         confound_names: List of confound column names to regress out
-        high_pass: High-pass filter cutoff in Hz
-        low_pass: Low-pass filter cutoff in Hz
+        high_pass: High-pass filter cutoff in Hz, or None to disable
+        low_pass: Low-pass filter cutoff in Hz, or None to disable
         output_path: Path for denoised output
         logger: Logger instance
         t_r: Repetition time in seconds (will be read from JSON if None)
@@ -82,17 +82,28 @@ def denoise_image(
                     logger.warning("  No JSON sidecar and TR not in NIfTI header - filtering will not work correctly")
         
         img = nib.load(img_path)
-        cleaned = image.clean_img(
-            img,
-            confounds=confounds,
-            high_pass=high_pass,
-            low_pass=low_pass,
-            standardize=True,
-            detrend=True,
-            t_r=t_r
-        )
-        
-        logger.debug(f"  Applied: high_pass={high_pass}Hz, low_pass={low_pass}Hz, standardize=True, detrend=True")
+        clean_kwargs = {
+            'confounds': confounds,
+            'standardize': True,
+            'detrend': True,
+            't_r': t_r,
+        }
+        if high_pass is not None:
+            clean_kwargs['high_pass'] = high_pass
+        if low_pass is not None:
+            clean_kwargs['low_pass'] = low_pass
+
+        cleaned = image.clean_img(img, **clean_kwargs)
+
+        filter_desc = []
+        if high_pass is not None:
+            filter_desc.append(f"high_pass={high_pass}Hz")
+        if low_pass is not None:
+            filter_desc.append(f"low_pass={low_pass}Hz")
+        if not filter_desc:
+            filter_desc.append("no temporal filtering")
+
+        logger.debug("  Applied: %s, standardize=True, detrend=True", ", ".join(filter_desc))
         
         output_path.parent.mkdir(parents=True, exist_ok=True)
         cleaned.to_filename(str(output_path))
@@ -226,8 +237,8 @@ def compute_denoising_histogram_data(
 def _validate_existing_denoised_file(
     output_path: Path,
     confound_names: List[str],
-    high_pass: float,
-    low_pass: float,
+    high_pass: Optional[float],
+    low_pass: Optional[float],
     logger: logging.Logger,
 ) -> None:
     """Validate that existing denoised file matches current parameters."""

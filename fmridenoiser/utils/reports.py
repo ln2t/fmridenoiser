@@ -294,12 +294,14 @@ class DenoisingReportGenerator:
     def _build_header(self) -> str:
         title = self.subject_id if self.subject_id.startswith('sub-') else f"sub-{self.subject_id}"
         strategy = self.config.denoising_strategy or "custom"
+        high_pass = f"{self.config.high_pass} Hz" if self.config.high_pass is not None else "off"
+        low_pass = f"{self.config.low_pass} Hz" if self.config.low_pass is not None else "off"
 
         meta = f'''
         <div class="meta-info">
             <span>Strategy: <strong>{strategy}</strong></span>
-            <span>High-pass: <strong>{self.config.high_pass} Hz</strong></span>
-            <span>Low-pass: <strong>{self.config.low_pass} Hz</strong></span>
+            <span>High-pass: <strong>{high_pass}</strong></span>
+            <span>Low-pass: <strong>{low_pass}</strong></span>
             <span>Confounds: <strong>{len(self.confounds_used)}</strong></span>
         </div>'''
 
@@ -315,6 +317,13 @@ class DenoisingReportGenerator:
 
         strategy = self.config.denoising_strategy or "custom"
         censoring_status = "Enabled" if self.censoring_summary and self.censoring_summary.get('enabled') else "Disabled"
+        filter_status = "No filtering"
+        if self.config.high_pass is not None and self.config.low_pass is not None:
+            filter_status = f"Bandpass {self.config.high_pass}-{self.config.low_pass} Hz"
+        elif self.config.high_pass is not None:
+            filter_status = f"High-pass {self.config.high_pass} Hz"
+        elif self.config.low_pass is not None:
+            filter_status = f"Low-pass {self.config.low_pass} Hz"
 
         return f'''
         <div class="section" id="overview">
@@ -329,8 +338,8 @@ class DenoisingReportGenerator:
                     <div class="metric-label">Confounds Regressed</div>
                 </div>
                 <div class="metric-card">
-                    <div class="metric-value">{self.config.high_pass}-{self.config.low_pass} Hz</div>
-                    <div class="metric-label">Bandpass Filter</div>
+                    <div class="metric-value">{filter_status}</div>
+                    <div class="metric-label">Temporal Filter</div>
                 </div>
                 <div class="metric-card">
                     <div class="metric-value">{censoring_status}</div>
@@ -348,8 +357,8 @@ class DenoisingReportGenerator:
 
         rows = f'''
             <tr><td>Denoising Strategy</td><td><code>{self.config.denoising_strategy or "custom"}</code></td></tr>
-            <tr><td>High-pass Filter</td><td>{self.config.high_pass} Hz</td></tr>
-            <tr><td>Low-pass Filter</td><td>{self.config.low_pass} Hz</td></tr>
+            <tr><td>High-pass Filter</td><td>{self.config.high_pass if self.config.high_pass is not None else "off"}{" Hz" if self.config.high_pass is not None else ""}</td></tr>
+            <tr><td>Low-pass Filter</td><td>{self.config.low_pass if self.config.low_pass is not None else "off"}{" Hz" if self.config.low_pass is not None else ""}</td></tr>
             <tr><td>Standardization</td><td>Z-score (mean=0, std=1)</td></tr>
             <tr><td>Detrending</td><td>Linear</td></tr>
             <tr><td>Confounds ({len(self.confounds_used)})</td><td>{confounds_str}</td></tr>'''

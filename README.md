@@ -207,8 +207,8 @@ censoring:
 |-----------|------|---------|-------------|
 | `denoising_strategy` | string | null | Predefined strategy name (minimal, csfwm_6p, csfwm_12p, gs_csfwm_6p, gs_csfwm_12p, csfwm_24p, compcor_6p, simpleGSR, scrubbing5) |
 | `confounds` | list | [csf, white_matter, trans_x, trans_y, trans_z, rot_x, rot_y, rot_z] | Confound column names to regress out. Supports wildcards (e.g., `a_comp_cor_*`) |
-| `high_pass` | float | 0.01 | High-pass filter cutoff in Hz |
-| `low_pass` | float | 0.08 | Low-pass filter cutoff in Hz |
+| `high_pass` | float | null | High-pass filter cutoff in Hz. If unset, high-pass filtering is disabled |
+| `low_pass` | float | null | Low-pass filter cutoff in Hz. If unset, low-pass filtering is disabled |
 | `ica_aroma` | boolean | false | Use ICA-AROMA denoised files instead of raw fMRIPrep outputs |
 | `harmonize_geometry` | boolean | false | Check all functional images for geometric differences and resample to a reference geometry when needed |
 | `reference_functional_file` | string | "first_functional_file" | Reference image for resampling ("first_functional_file" or path) |

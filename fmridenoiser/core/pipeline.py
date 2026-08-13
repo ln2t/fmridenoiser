@@ -646,10 +646,10 @@ def _build_cli_command(
         confounds_str = " ".join(config.confounds)
         parts.append(f"--confounds {confounds_str}")
 
-    if config.high_pass:
+    if config.high_pass is not None:
         parts.append(f"--high-pass {config.high_pass}")
 
-    if config.low_pass:
+    if config.low_pass is not None:
         parts.append(f"--low-pass {config.low_pass}")
 
     if config.harmonize_geometry:

@@ -64,8 +64,8 @@ class DenoisingConfig:
         label: Custom label for output filenames
         denoising_strategy: Name of predefined denoising strategy (if used)
         confounds: List of confound column names for regression
-        high_pass: High-pass filter cutoff in Hz
-        low_pass: Low-pass filter cutoff in Hz
+        high_pass: High-pass filter cutoff in Hz (optional)
+        low_pass: Low-pass filter cutoff in Hz (optional)
         ica_aroma: Use ICA-AROMA denoised files
         harmonize_geometry: Check geometry across all functional images and
             resample to a reference geometry when needed
@@ -92,8 +92,8 @@ class DenoisingConfig:
         "trans_x", "trans_y", "trans_z",
         "rot_x", "rot_y", "rot_z"
     ])
-    high_pass: float = 0.01
-    low_pass: float = 0.08
+    high_pass: Optional[float] = None
+    low_pass: Optional[float] = None
     ica_aroma: bool = False
     harmonize_geometry: bool = False
     reference_functional_file: str = "first_functional_file"
@@ -116,8 +116,10 @@ class DenoisingConfig:
         validator = ConfigValidator()
         
         # Validate filter values
-        validator.validate_alpha(self.high_pass, "high_pass")
-        validator.validate_alpha(self.low_pass, "low_pass")
+        if self.high_pass is not None:
+            validator.validate_alpha(self.high_pass, "high_pass")
+        if self.low_pass is not None:
+            validator.validate_alpha(self.low_pass, "low_pass")
         
         # Validate ICA-AROMA incompatibility with motion parameters
         if self.ica_aroma:

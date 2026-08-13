@@ -47,8 +47,8 @@ def create_parser() -> argparse.ArgumentParser:
 
     {Colors.BOLD}Description:{Colors.END}
       fmridenoiser applies denoising (confound regression + temporal filtering)
-      to fMRI data preprocessed with fMRIPrep. It can also perform FD-based
-      temporal censoring (motion scrubbing).
+            to fMRI data preprocessed with fMRIPrep. Temporal filtering is optional.
+            It can also perform FD-based temporal censoring (motion scrubbing).
 
       Output denoised files are BIDS-compliant and can be used as input to
       downstream tools like connectomix for connectivity analysis.
@@ -68,8 +68,20 @@ def create_parser() -> argparse.ArgumentParser:
 
     {Colors.BOLD}Basic Usage:{Colors.END}
 
-      {Colors.YELLOW}# Denoise all subjects with default settings{Colors.END}
+      {Colors.YELLOW}# Denoise all subjects with default settings (no filtering){Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant
+
+      {Colors.YELLOW}# High-pass only{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --high-pass 0.008
+
+      {Colors.YELLOW}# Low-pass only{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --low-pass 0.1
+
+      {Colors.YELLOW}# Bandpass filtering{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --high-pass 0.008 --low-pass 0.1
 
         {Colors.YELLOW}# Enable geometry harmonization{Colors.END}
         fmridenoiser /data/bids /data/derivatives/denoised participant \
@@ -315,7 +327,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="high_pass",
-        help="High-pass filter cutoff in Hz (default: 0.008).",
+        help="High-pass filter cutoff in Hz. If omitted, high-pass filtering is disabled.",
     )
 
     preproc.add_argument(
@@ -323,7 +335,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="low_pass",
-        help="Low-pass filter cutoff in Hz (default: 0.1).",
+        help="Low-pass filter cutoff in Hz. If omitted, low-pass filtering is disabled.",
     )
 
     preproc.add_argument(
