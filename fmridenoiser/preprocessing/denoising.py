@@ -65,7 +65,11 @@ def denoise_image(
             expanded_names = preloaded_confound_names
             logger.debug(f"  Using preloaded {len(expanded_names)} confound(s) from multiple sources")
         else:
-            confounds, expanded_names = load_confounds(confounds_path, confound_names)
+            if confound_names:
+                confounds, expanded_names = load_confounds(confounds_path, confound_names)
+            else:
+                confounds, expanded_names = None, []
+                logger.debug("  No regressors selected; skipping confound regression")
         logger.debug(f"  Loaded {len(expanded_names)} confound(s): {expanded_names[:5]}{'...' if len(expanded_names) > 5 else ''}")
         
         if t_r is None:

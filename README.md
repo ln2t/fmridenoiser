@@ -206,7 +206,7 @@ censoring:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `denoising_strategy` | string | null | Predefined strategy name (minimal, csfwm_6p, csfwm_12p, gs_csfwm_6p, gs_csfwm_12p, csfwm_24p, compcor_6p, simpleGSR, scrubbing5) |
-| `confounds` | list | [csf, white_matter, trans_x, trans_y, trans_z, rot_x, rot_y, rot_z] | Confound column names to regress out. Supports wildcards (e.g., `a_comp_cor_*`) |
+| `confounds` | list | [] | Confound column names to regress out. Supports wildcards (e.g., `a_comp_cor_*`). If omitted and no strategy is selected, no regressors are used. |
 | `high_pass` | float | null | High-pass filter cutoff in Hz. If unset, high-pass filtering is disabled |
 | `low_pass` | float | null | Low-pass filter cutoff in Hz. If unset, low-pass filtering is disabled |
 | `ica_aroma` | boolean | false | Use ICA-AROMA denoised files instead of raw fMRIPrep outputs |
@@ -295,7 +295,7 @@ fmridenoiser can include regressors from external BIDS-app derivatives alongside
 
 ### The `--regressors` Option
 
-The `--regressors` flag replaces or supplements the default confound selection.
+The `--regressors` flag replaces or supplements strategy-selected confounds. If no strategy is set, default confound selection is empty.
 
 **Simple usage** (fMRIPrep regressors only, equivalent to the old behavior):
 ```bash

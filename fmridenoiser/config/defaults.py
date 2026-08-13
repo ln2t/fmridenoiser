@@ -87,11 +87,7 @@ class DenoisingConfig:
     
     # Denoising parameters
     denoising_strategy: Optional[str] = None
-    confounds: List[str] = field(default_factory=lambda: [
-        "csf", "white_matter",
-        "trans_x", "trans_y", "trans_z",
-        "rot_x", "rot_y", "rot_z"
-    ])
+    confounds: List[str] = field(default_factory=list)
     high_pass: Optional[float] = None
     low_pass: Optional[float] = None
     ica_aroma: bool = False

@@ -68,7 +68,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     {Colors.BOLD}Basic Usage:{Colors.END}
 
-      {Colors.YELLOW}# Denoise all subjects with default settings (no filtering){Colors.END}
+    {Colors.YELLOW}# Denoise all subjects with default settings (no regressors, no filtering){Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant
 
       {Colors.YELLOW}# High-pass only{Colors.END}
@@ -319,7 +319,7 @@ def create_parser() -> argparse.ArgumentParser:
                  "gs_csfwm_12p", "csfwm_24p", "compcor_6p", "simpleGSR",
                  "scrubbing5"],
         help="Use a predefined denoising strategy. See DENOISING STRATEGIES "
-             "section for details.",
+             "section for details. If omitted, no confound regressors are selected.",
     )
 
     preproc.add_argument(

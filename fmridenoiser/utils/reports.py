@@ -293,7 +293,7 @@ class DenoisingReportGenerator:
 
     def _build_header(self) -> str:
         title = self.subject_id if self.subject_id.startswith('sub-') else f"sub-{self.subject_id}"
-        strategy = self.config.denoising_strategy or "custom"
+        strategy = self.config.denoising_strategy or "none"
         high_pass = f"{self.config.high_pass} Hz" if self.config.high_pass is not None else "off"
         low_pass = f"{self.config.low_pass} Hz" if self.config.low_pass is not None else "off"
 
@@ -315,7 +315,7 @@ class DenoisingReportGenerator:
     def _build_overview_section(self) -> str:
         self.toc_items.append(("overview", "Overview"))
 
-        strategy = self.config.denoising_strategy or "custom"
+        strategy = self.config.denoising_strategy or "none"
         censoring_status = "Enabled" if self.censoring_summary and self.censoring_summary.get('enabled') else "Disabled"
         filter_status = "No filtering"
         if self.config.high_pass is not None and self.config.low_pass is not None:
@@ -351,12 +351,15 @@ class DenoisingReportGenerator:
     def _build_parameters_section(self) -> str:
         self.toc_items.append(("parameters", "Parameters"))
 
-        confounds_str = ", ".join(f"<code>{c}</code>" for c in self.confounds_used[:20])
-        if len(self.confounds_used) > 20:
-            confounds_str += f" ... and {len(self.confounds_used) - 20} more"
+        if self.confounds_used:
+            confounds_str = ", ".join(f"<code>{c}</code>" for c in self.confounds_used[:20])
+            if len(self.confounds_used) > 20:
+                confounds_str += f" ... and {len(self.confounds_used) - 20} more"
+        else:
+            confounds_str = "none"
 
         rows = f'''
-            <tr><td>Denoising Strategy</td><td><code>{self.config.denoising_strategy or "custom"}</code></td></tr>
+            <tr><td>Denoising Strategy</td><td><code>{self.config.denoising_strategy or "none"}</code></td></tr>
             <tr><td>High-pass Filter</td><td>{self.config.high_pass if self.config.high_pass is not None else "off"}{" Hz" if self.config.high_pass is not None else ""}</td></tr>
             <tr><td>Low-pass Filter</td><td>{self.config.low_pass if self.config.low_pass is not None else "off"}{" Hz" if self.config.low_pass is not None else ""}</td></tr>
             <tr><td>Standardization</td><td>Z-score (mean=0, std=1)</td></tr>
@@ -421,6 +424,15 @@ class DenoisingReportGenerator:
         html = '''
         <div class="section" id="confounds">
             <h2>4. Confound Regression</h2>'''
+
+        if not self.confounds_used:
+            html += '''
+            <div class="alert alert-info">
+                <span>&#8505;</span>
+                <span>No regressors were selected for this run.</span>
+            </div>'''
+            html += '</div>'
+            return html
 
         if self.confounds_df is not None and self.confounds_used:
             try:

@@ -309,13 +309,18 @@ def run_denoising_pipeline(
                 regressor_sources = None
 
                 if config.extra_regressors:
-                    # Load fmriprep confounds
-                    fmriprep_confounds, fmriprep_names = load_confounds(
-                        confounds_path, config.confounds
-                    )
-                    all_confounds = [fmriprep_confounds]
-                    all_names = list(fmriprep_names)
-                    regressor_sources = {'fmriprep': list(fmriprep_names)}
+                    all_confounds = []
+                    all_names = []
+                    regressor_sources = {}
+
+                    # Load fMRIPrep confounds when requested.
+                    if config.confounds:
+                        fmriprep_confounds, fmriprep_names = load_confounds(
+                            confounds_path, config.confounds
+                        )
+                        all_confounds.append(fmriprep_confounds)
+                        all_names.extend(fmriprep_names)
+                        regressor_sources['fmriprep'] = list(fmriprep_names)
 
                     # Load extra source confounds
                     for source_key, source_cols in config.extra_regressors.items():
@@ -329,8 +334,9 @@ def run_denoising_pipeline(
                             f"{extra_names[:5]}{'...' if len(extra_names) > 5 else ''}"
                         )
 
-                    preloaded_confounds = np.hstack(all_confounds)
-                    preloaded_confound_names = all_names
+                    if all_confounds:
+                        preloaded_confounds = np.hstack(all_confounds)
+                        preloaded_confound_names = all_names
 
                 denoise_image(
                     input_for_denoise,
@@ -566,10 +572,6 @@ def _generate_denoising_report(
         selected_confounds = expand_confound_wildcards(
             config.confounds, confounds_df.columns.tolist()
         )
-
-        if not selected_confounds:
-            common = ['trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', 'rot_z']
-            selected_confounds = [c for c in common if c in confounds_df.columns]
 
         subject_id = file_entities.get('sub', 'unknown')
         session = file_entities.get('ses', '')
