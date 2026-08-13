@@ -1,7 +1,7 @@
 """Default configuration dataclasses for fMRI Denoiser."""
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pathlib import Path
 
 
@@ -69,6 +69,7 @@ class DenoisingConfig:
         ica_aroma: Use ICA-AROMA denoised files
         reference_functional_file: Reference image path or "first_functional_file"
         overwrite: Whether to re-denoise if files exist
+        extra_regressors: Dict mapping derivative source keys to regressor column names
         censoring: Censoring configuration (FD-based + dummy scan removal)
     """
     
@@ -94,6 +95,9 @@ class DenoisingConfig:
     ica_aroma: bool = False
     reference_functional_file: str = "first_functional_file"
     overwrite: bool = False
+    
+    # Extra regressors from non-fMRIPrep derivatives (e.g. retroicorix)
+    extra_regressors: Dict[str, List[str]] = field(default_factory=dict)
     
     # Censoring configuration
     censoring: CensoringConfig = field(default_factory=CensoringConfig)

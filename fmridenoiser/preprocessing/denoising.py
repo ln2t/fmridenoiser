@@ -1,7 +1,7 @@
 """Functional image denoising."""
 
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 import logging
 import json
 import nibabel as nib
@@ -21,7 +21,10 @@ def denoise_image(
     output_path: Path,
     logger: logging.Logger,
     t_r: Optional[float] = None,
-    overwrite: bool = True
+    overwrite: bool = True,
+    preloaded_confounds: Optional[np.ndarray] = None,
+    preloaded_confound_names: Optional[List[str]] = None,
+    regressor_sources: Optional[Dict[str, List[str]]] = None,
 ) -> Path:
     """Denoise functional image using confound regression and filtering.
     
@@ -35,14 +38,18 @@ def denoise_image(
         logger: Logger instance
         t_r: Repetition time in seconds (will be read from JSON if None)
         overwrite: Whether to overwrite existing file
+        preloaded_confounds: Optional pre-loaded confounds array (e.g. merged multi-source)
+        preloaded_confound_names: Column names for preloaded confounds
+        regressor_sources: Optional dict mapping source keys to column name lists (for sidecar)
     
     Returns:
         Path to denoised image
     """
     if output_path.exists() and not overwrite:
+        all_names = preloaded_confound_names if preloaded_confound_names else confound_names
         _validate_existing_denoised_file(
             output_path=output_path,
-            confound_names=confound_names,
+            confound_names=all_names,
             high_pass=high_pass,
             low_pass=low_pass,
             logger=logger,
@@ -53,7 +60,12 @@ def denoise_image(
     logger.info(f"Denoising {img_path.name}")
     
     try:
-        confounds, expanded_names = load_confounds(confounds_path, confound_names)
+        if preloaded_confounds is not None and preloaded_confound_names is not None:
+            confounds = preloaded_confounds
+            expanded_names = preloaded_confound_names
+            logger.debug(f"  Using preloaded {len(expanded_names)} confound(s) from multiple sources")
+        else:
+            confounds, expanded_names = load_confounds(confounds_path, confound_names)
         logger.debug(f"  Loaded {len(expanded_names)} confound(s): {expanded_names[:5]}{'...' if len(expanded_names) > 5 else ''}")
         
         if t_r is None:
@@ -95,6 +107,9 @@ def denoise_image(
             'Detrended': True,
             'RepetitionTime': t_r
         }
+
+        if regressor_sources:
+            sidecar_data['RegressorSources'] = regressor_sources
         
         sidecar_path = output_path.with_suffix('').with_suffix('.json')
         with sidecar_path.open('w') as f:

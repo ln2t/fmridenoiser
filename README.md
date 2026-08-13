@@ -4,7 +4,7 @@
 
 **fMRI Denoising BIDS App for fMRIPrep Outputs**
 
-[Features](#features) | [Installation](#installation) | [Quick Start](#quick-start) | [Strategies](#denoising-strategies) | [References](#references)
+[Features](#features) | [Installation](#installation) | [Quick Start](#quick-start) | [Strategies](#denoising-strategies) | [External Regressors](#external-regressors) | [References](#references)
 
 </div>
 
@@ -22,6 +22,7 @@ fmridenoiser applies denoising (confound regression + temporal filtering) and op
 - **HTML quality reports** with denoising histograms, confound time series, and FD traces
 - **Brain mask copying** from fMRIPrep outputs (both anatomical and functional masks)
 - **Wildcard support** for confound selection (e.g., `a_comp_cor_*`)
+- **External regressors** from other BIDS-app derivatives (e.g., [retroicorix](https://gitlab.ulb.be/ln2t/retroicorix) RETROICOR regressors)
 
 ## Installation
 
@@ -45,6 +46,15 @@ fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strate
 
 # Using scrubbing5 strategy (includes FD censoring)
 fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strategy scrubbing5
+
+# Using a configuration file
+fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --config config.yaml
+
+# With external RETROICOR regressors from retroicorix
+fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant \
+    --derivatives retroicorix=/path/to/retroicorix_output \
+    --strategy csfwm_6p \
+    --regressors 'retroicorix=cardiac_* respiratory_*'
 ```
 
 ## Denoising Strategies
@@ -60,6 +70,308 @@ fmridenoiser /path/to/fmriprep /path/to/fmridenoiser_output participant --strate
 | `compcor_6p` | 6 aCompCor + 6 motion | Data-driven + motion |
 | `simpleGSR` | GS + CSF + WM + 24 motion | Preserves time series continuity |
 | `scrubbing5` | CSF/WM deriv + 24 motion + FD=0.5cm + scrub=5 | Maximum denoising quality |
+
+## Configuration Files
+
+fmridenoiser can read configuration from JSON or YAML files, enabling reproducible and reusable denoising pipelines without lengthy command-line arguments. Configuration files are particularly useful for:
+
+- **Complex parameter combinations** combining multiple filters, censoring settings, and custom confounds
+- **Reproducible analysis** — commit config files to version control alongside your analysis code
+- **Team projects** — standardize settings across multiple researchers
+- **Batch processing** — specify different configurations for different datasets
+
+### Basic Configuration Example
+
+**config.yaml (YAML format)**
+```yaml
+# Simple configuration with predefined strategy
+denoising_strategy: csfwm_6p
+
+# Filtering options
+subject:
+  - "01"
+  - "02"
+  - "03"
+tasks:
+  - "task-rest"
+spaces:
+  - "MNI152NLin2009cAsym"
+
+# Censoring
+censoring:
+  enabled: false
+```
+
+**config.json (JSON format)**
+```json
+{
+  "denoising_strategy": "csfwm_6p",
+  "subject": ["01", "02", "03"],
+  "tasks": ["task-rest"],
+  "spaces": ["MNI152NLin2009cAsym"],
+  "censoring": {
+    "enabled": false
+  }
+}
+```
+
+### Using Configuration Files
+
+```bash
+# Load configuration from file
+fmridenoiser /data/input /data/output participant --config config.yaml
+
+# CLI arguments override config file settings
+fmridenoiser /data/input /data/output participant --config config.yaml --strategy minimal
+```
+
+### Advanced Configuration Example
+
+```yaml
+# BIDS entity filtering
+subject:
+  - "01"
+  - "02"
+  - "03"
+tasks:
+  - "task-rest"
+  - "task-memory"
+sessions:
+  - "01"
+runs:
+  - "1"
+  - "2"
+spaces:
+  - "MNI152NLin2009cAsym"
+
+# Custom output label
+label: "denoised_v2"
+
+# Denoising parameters (OR use a strategy)
+confounds:
+  - "csf"
+  - "white_matter"
+  - "trans_x"
+  - "trans_y"
+  - "trans_z"
+  - "rot_x"
+  - "rot_y"
+  - "rot_z"
+  - "a_comp_cor_00"
+  - "a_comp_cor_01"
+
+high_pass: 0.01
+low_pass: 0.08
+ica_aroma: false
+
+# Reference anatomy for resampling
+reference_functional_file: "first_functional_file"
+
+# Force reprocessing of existing files
+overwrite: true
+
+# Motion censoring (FD-based scrubbing)
+censoring:
+  enabled: true
+  drop_initial_volumes: 4
+  motion_censoring:
+    enabled: true
+    fd_threshold: 0.5
+    extend_before: 1
+    extend_after: 2
+    min_segment_length: 5
+  min_volumes_retained: 50
+  min_fraction_retained: 0.3
+```
+
+### Configuration Parameters
+
+#### BIDS Filters
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `subject` | list of strings | Subject IDs to process (without 'sub-' prefix) |
+| `tasks` | list of strings | Task names to process (without 'task-' prefix) |
+| `sessions` | list of strings | Session IDs to process (without 'ses-' prefix) |
+| `runs` | list of strings | Run numbers to process |
+| `spaces` | list of strings | Template spaces to process (e.g., 'MNI152NLin2009cAsym') |
+| `label` | string | Custom label added to output filenames |
+
+#### Denoising Parameters
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `denoising_strategy` | string | null | Predefined strategy name (minimal, csfwm_6p, csfwm_12p, gs_csfwm_6p, gs_csfwm_12p, csfwm_24p, compcor_6p, simpleGSR, scrubbing5) |
+| `confounds` | list | [csf, white_matter, trans_x, trans_y, trans_z, rot_x, rot_y, rot_z] | Confound column names to regress out. Supports wildcards (e.g., `a_comp_cor_*`) |
+| `high_pass` | float | 0.01 | High-pass filter cutoff in Hz |
+| `low_pass` | float | 0.08 | Low-pass filter cutoff in Hz |
+| `ica_aroma` | boolean | false | Use ICA-AROMA denoised files instead of raw fMRIPrep outputs |
+| `reference_functional_file` | string | "first_functional_file" | Reference image for resampling ("first_functional_file" or path) |
+| `overwrite` | boolean | false | Re-denoise files even if they already exist |
+
+#### Censoring Parameters
+
+The `censoring` section controls volume removal:
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `enabled` | boolean | false | Enable temporal censoring |
+| `drop_initial_volumes` | integer | 0 | Number of initial volumes to remove (dummy scans) |
+| `min_volumes_retained` | integer | 50 | Minimum number of volumes required after censoring |
+| `min_fraction_retained` | float | 0.3 | Minimum fraction of volumes required (0-1) |
+| `warn_fraction_retained` | float | 0.5 | Log warning if retention fraction drops below this |
+
+**motion_censoring** (nested under `censoring`):
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `enabled` | boolean | false | Enable FD-based motion censoring |
+| `fd_threshold` | float | 0.5 | Framewise displacement threshold in cm (fMRIPrep reports FD in cm) |
+| `fd_column` | string | "framewise_displacement" | Column name for FD in confounds file |
+| `extend_before` | integer | 0 | Number of volumes to censor before high-motion volumes |
+| `extend_after` | integer | 0 | Number of volumes to censor after high-motion volumes |
+| `min_segment_length` | integer | 0 | Minimum contiguous segment length to keep (scrubbing). Removes short segments between censored volumes |
+
+### Precedence: CLI Arguments Override Config Files
+
+When both a config file and CLI arguments are specified, **CLI arguments take precedence**:
+
+```bash
+# config.yaml specifies denoising_strategy: csfwm_6p
+# This command uses minimal instead:
+fmridenoiser /data/input /data/output participant --config config.yaml --strategy minimal
+```
+
+This allows you to use a base config file and override specific settings on a per-run basis.
+
+### Tips and Best Practices
+
+1. **Use strategies when possible** — The predefined strategies encode best practices from literature. Only define custom `confounds` when you have specific research requirements.
+
+2. **Version control your configurations** — Store config files alongside your analysis scripts to ensure reproducibility across runs and team members.
+
+3. **Start with validation** — Test your config file with a single subject before running on the full dataset:
+   ```bash
+   fmridenoiser /data/input /data/output participant --config config.yaml \
+       --participant-label 01
+   ```
+
+4. **Set appropriate censoring thresholds** — FD thresholds typically range from 0.2–0.5 cm. Check your data's motion distribution:
+   - Use 0.2–0.3 cm for strict quality control
+   - Use 0.5 cm for moderate censoring
+   - Use > 0.5 cm for lenient quality control
+
+5. **Monitor volume retention** — Set `min_fraction_retained` appropriately for your analysis (typically 0.3–0.5). Check reports to ensure sufficient power.
+
+6. **Wildcard confound patterns** — Use wildcards for data-driven components:
+   ```yaml
+   confounds:
+     - "csf"
+     - "white_matter"
+     - "trans_x"
+     - "trans_y"
+     - "trans_z"
+     - "rot_x"
+     - "rot_y"
+     - "rot_z"
+     - "a_comp_cor_*"  # Matches all aCompCor components
+   ```
+
+## External Regressors
+
+fmridenoiser can include regressors from external BIDS-app derivatives alongside the standard fMRIPrep confounds. This is useful for including physiological noise regressors (e.g., RETROICOR) or any other time-series regressors produced by separate processing pipelines.
+
+### How It Works
+
+1. **Register the derivative** with `--derivatives KEY=PATH`, where `KEY` is a name you choose and `PATH` points to the derivative's output directory
+2. **Select regressors** with `--regressors 'KEY=COL1 COL2 ...'` to specify which columns to extract from that derivative's TSV files
+3. **File matching** is automatic: for each functional file being processed, fmridenoiser uses BIDSLayout to find the matching regressor TSV in the derivative directory, filtering by subject, session, task, and run entities. Both `*_timeseries.tsv` and `*_regressors.tsv` suffixes are searched. Exactly one match must be found per functional file.
+4. **Confounds are merged**: columns from all sources are horizontally concatenated and passed together to `nilearn.image.clean_img` for regression
+
+### The `--regressors` Option
+
+The `--regressors` flag replaces or supplements the default confound selection.
+
+**Simple usage** (fMRIPrep regressors only, equivalent to the old behavior):
+```bash
+fmridenoiser /data/input /data/output participant \
+    --regressors csf white_matter trans_x trans_y trans_z rot_x rot_y rot_z
+```
+
+**Multi-source usage** (specify regressors per derivative):
+```bash
+fmridenoiser /data/input /data/output participant \
+    --derivatives retroicorix=/data/derivatives/retroicorix \
+    --regressors 'fmriprep=csf white_matter trans_x trans_y trans_z rot_x rot_y rot_z' \
+                 'retroicorix=cardiac_sin_01 cardiac_cos_01 respiratory_sin_01 respiratory_cos_01'
+```
+
+**With a predefined strategy + external regressors** (strategy sets fMRIPrep confounds, external regressors are added on top):
+```bash
+fmridenoiser /data/input /data/output participant \
+    --derivatives retroicorix=/data/derivatives/retroicorix \
+    --strategy csfwm_6p \
+    --regressors 'retroicorix=cardiac_* respiratory_*'
+```
+
+Wildcard patterns are supported (e.g., `cardiac_*` matches all columns starting with `cardiac_`).
+
+### Example: RETROICOR with retroicorix
+
+[retroicorix](https://gitlab.ulb.be/ln2t/retroicorix) is a BIDS-app that generates RETROICOR physiological noise regressors from respiratory belt and PPG/pulse oximetry recordings. Its output follows BIDS conventions:
+
+```
+retroicorix_output/
+├── dataset_description.json
+└── sub-003/
+    └── func/
+        ├── sub-003_task-passiveMicro_desc-retroicor_regressors.tsv
+        └── sub-003_task-passiveMicro_desc-retroicor_regressors.json
+```
+
+The `_regressors.tsv` file contains one row per fMRI volume with columns like `cardiac_sin_01`, `cardiac_cos_01`, `respiratory_sin_01`, `respiratory_cos_01`, etc.
+
+To include these RETROICOR regressors in the denoising:
+
+```bash
+# Step 1: Generate RETROICOR regressors
+retroicorix /data/rawdata /data/derivatives/retroicorix participant
+
+# Step 2: Denoise with fMRIPrep confounds + RETROICOR regressors
+fmridenoiser /data/rawdata /data/derivatives/fmridenoiser participant \
+    --derivatives fmriprep=/data/derivatives/fmriprep \
+                  retroicorix=/data/derivatives/retroicorix \
+    --strategy csfwm_6p \
+    --regressors 'retroicorix=cardiac_* respiratory_*'
+```
+
+This applies the `csfwm_6p` strategy (CSF + WM + 6 motion parameters from fMRIPrep) and adds all cardiac and respiratory RETROICOR regressors on top.
+
+### Configuration File Syntax
+
+External regressors can also be specified in a config file using the `regressors` key:
+
+```yaml
+# Use 'regressors' to specify per-source regressor selections
+regressors:
+  fmriprep:
+    - csf
+    - white_matter
+    - trans_x
+    - trans_y
+    - trans_z
+    - rot_x
+    - rot_y
+    - rot_z
+  retroicorix:
+    - "cardiac_*"
+    - "respiratory_*"
+```
+
+When using `regressors` in a config file:
+- The `fmriprep` key sets the fMRIPrep confound columns (equivalent to the `confounds` field)
+- Other keys (e.g., `retroicorix`) define external regressor sources
+- You still need to register the derivative paths with `--derivatives` on the command line (or in the config file's derivatives section if supported)
+
+The `regressors` key takes precedence over the `confounds` key when both are present.
 
 ## Processing Order
 

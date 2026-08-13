@@ -106,6 +106,20 @@ def create_parser() -> argparse.ArgumentParser:
       {Colors.YELLOW}# Drop dummy scans{Colors.END}
       fmridenoiser /data/bids /data/output participant --drop-initial 4
 
+    {Colors.BOLD}External Regressors (e.g., RETROICOR):{Colors.END}
+
+      {Colors.YELLOW}# Include RETROICOR regressors from retroicorix{Colors.END}
+      fmridenoiser /data/bids /data/output participant \\
+          --derivatives retroicorix=/data/derivatives/retroicorix \\
+          --strategy csfwm_6p \\
+          --regressors 'retroicorix=cardiac_sin_01 cardiac_cos_01 respiratory_sin_01 respiratory_cos_01'
+
+      {Colors.YELLOW}# Specify regressors per source{Colors.END}
+      fmridenoiser /data/bids /data/output participant \\
+          --derivatives retroicorix=/data/derivatives/retroicorix \\
+          --regressors 'fmriprep=csf white_matter trans_x trans_y trans_z rot_x rot_y rot_z' \\
+                       'retroicorix=cardiac_* respiratory_*'
+
     {Colors.BOLD}{Colors.GREEN}═══════════════════════════════════════════════════════════════════════════════{Colors.END}
     {Colors.BOLD}DENOISING STRATEGIES{Colors.END}
     {Colors.GREEN}═══════════════════════════════════════════════════════════════════════════════{Colors.END}
@@ -307,6 +321,17 @@ def create_parser() -> argparse.ArgumentParser:
         help="Overwrite existing denoised files.",
     )
 
+    preproc.add_argument(
+        "--regressors",
+        nargs='+',
+        metavar="REGRESSOR",
+        dest="regressors",
+        help="Regressors for denoising. Simple: --regressors REG1 REG2 ... "
+             "(selects columns from fMRIPrep confounds). Multi-source: "
+             "--regressors 'fmriprep=REG1 REG2' 'KEY=REG3 REG4' "
+             "where keys match --derivatives entries. Supports wildcards (e.g., cardiac_*).",
+    )
+
     # =========================================================================
     # TEMPORAL CENSORING OPTIONS (FD-based only)
     # =========================================================================
@@ -373,3 +398,28 @@ def parse_derivatives_arg(derivatives_list: list) -> dict:
         derivatives_dict[name] = Path(path)
 
     return derivatives_dict
+
+
+def parse_regressors_arg(regressors_list: list) -> dict:
+    """Parse --regressors entries into per-source regressor dict.
+
+    Entries without a KEY= prefix are assigned to the 'fmriprep' source.
+    Entries with a KEY=VALUES prefix are assigned to the specified source.
+
+    Examples:
+        ['trans_x', 'trans_y']  ->  {'fmriprep': ['trans_x', 'trans_y']}
+        ['fmriprep=csf white_matter', 'retroicorix=cardiac_*']
+            ->  {'fmriprep': ['csf', 'white_matter'], 'retroicorix': ['cardiac_*']}
+    """
+    if not regressors_list:
+        return {}
+
+    result = {}
+    for entry in regressors_list:
+        if '=' in entry:
+            key, value = entry.split('=', 1)
+            names = value.split()
+            result.setdefault(key, []).extend(names)
+        else:
+            result.setdefault('fmriprep', []).append(entry)
+    return result

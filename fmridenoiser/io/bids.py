@@ -2,7 +2,7 @@
 
 from bids import BIDSLayout
 from pathlib import Path
-from typing import Dict, Optional, Any
+from typing import Dict, List, Optional, Any
 import logging
 
 from fmridenoiser.io.paths import validate_bids_dir, validate_derivatives_dir
@@ -144,3 +144,102 @@ def query_participant_files(
         'json': json_files,
         'confounds': confounds_files
     }
+
+
+def find_derivative_regressor_files(
+    bids_dir: Path,
+    derivative_path: Path,
+    func_file_paths: List[str],
+    logger: Optional[logging.Logger] = None,
+) -> List[str]:
+    """Find regressor TSV files from a derivative directory for each functional file.
+
+    For each functional file, queries the derivative BIDSLayout for a matching
+    TSV file with suffix 'timeseries' or 'regressors'. Exactly one match must
+    be found per functional file.
+
+    Args:
+        bids_dir: Path to BIDS dataset root (needed for BIDSLayout context)
+        derivative_path: Path to the derivative directory to search
+        func_file_paths: List of functional file paths to match against
+        logger: Optional logger instance
+
+    Returns:
+        List of regressor TSV file paths, one per functional file
+
+    Raises:
+        ValueError: If zero or multiple matches found for any functional file
+    """
+    derivative_layout = BIDSLayout(
+        str(bids_dir),
+        derivatives=[str(derivative_path)],
+        validate=False,
+    )
+
+    if logger:
+        logger.debug(f"Searching for regressor files in {derivative_path}")
+
+    regressor_files = []
+    for func_path in func_file_paths:
+        entities = _extract_bids_entities_from_path(func_path)
+
+        query = {
+            'extension': 'tsv',
+            'scope': 'derivatives',
+            'invalid_filters': 'allow',
+        }
+        for key in ['subject', 'session', 'task', 'run']:
+            if entities.get(key):
+                query[key] = entities[key]
+
+        # Try both 'timeseries' and 'regressors' suffixes
+        candidates = []
+        for suffix in ['timeseries', 'regressors']:
+            q = {**query, 'suffix': suffix}
+            results = derivative_layout.get(**q)
+            # Only keep files actually inside the derivative directory
+            for r in results:
+                if str(derivative_path) in r.path:
+                    candidates.append(r)
+
+        if len(candidates) == 0:
+            raise ValueError(
+                f"No regressor file found in {derivative_path} matching "
+                f"entities {entities} (looked for *_timeseries.tsv and *_regressors.tsv)"
+            )
+        if len(candidates) > 1:
+            paths = [c.path for c in candidates]
+            raise ValueError(
+                f"Multiple regressor files found in {derivative_path} matching "
+                f"entities {entities}:\n  " + "\n  ".join(paths) +
+                "\n\nExpected exactly one match."
+            )
+
+        regressor_files.append(candidates[0].path)
+
+        if logger:
+            logger.debug(f"  {Path(func_path).name} -> {Path(candidates[0].path).name}")
+
+    return regressor_files
+
+
+def _extract_bids_entities_from_path(filepath: str) -> Dict[str, str]:
+    """Extract BIDS entities from a filename for querying.
+
+    Maps short BIDS keys (sub, ses, task, run) to BIDSLayout query keys
+    (subject, session, task, run).
+    """
+    name = Path(filepath).name
+    for ext in ['.nii.gz', '.nii', '.json', '.tsv']:
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+            break
+
+    entity_map = {'sub': 'subject', 'ses': 'session', 'task': 'task', 'run': 'run'}
+    entities = {}
+    for part in name.split('_'):
+        if '-' in part:
+            key, value = part.split('-', 1)
+            if key in entity_map:
+                entities[entity_map[key]] = value
+    return entities

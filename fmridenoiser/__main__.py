@@ -4,9 +4,9 @@ import sys
 import logging
 from pathlib import Path
 
-from fmridenoiser.cli import create_parser, parse_derivatives_arg
+from fmridenoiser.cli import create_parser, parse_derivatives_arg, parse_regressors_arg
 from fmridenoiser.config.defaults import DenoisingConfig, CensoringConfig, MotionCensoringConfig
-from fmridenoiser.config.loader import load_config_file, merge_configs
+from fmridenoiser.config.loader import load_config_file
 from fmridenoiser.config.strategies import get_denoising_strategy, DENOISING_STRATEGIES
 from fmridenoiser.utils.logging import setup_logging
 from fmridenoiser.utils.exceptions import FmriDenoiserError
@@ -64,7 +64,7 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     # Load config file if provided
     if args.config:
         file_config = load_config_file(args.config)
-        config = merge_configs(config, file_config)
+        _apply_config_dict(config, file_config)
         logger.info(f"Loaded configuration from {args.config}")
 
     # Apply denoising strategy if specified
@@ -123,6 +123,15 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     if hasattr(args, 'overwrite') and args.overwrite:
         config.overwrite = True
 
+    # CLI overrides for regressors
+    if hasattr(args, 'regressors') and args.regressors:
+        regressors_dict = parse_regressors_arg(args.regressors)
+        if 'fmriprep' in regressors_dict:
+            config.confounds = regressors_dict['fmriprep']
+        extra = {k: v for k, v in regressors_dict.items() if k != 'fmriprep'}
+        if extra:
+            config.extra_regressors = extra
+
     # CLI overrides for censoring
     _configure_censoring(args, config, logger)
 
@@ -160,6 +169,31 @@ def _configure_censoring(args, config: DenoisingConfig, logger: logging.Logger) 
 
     elif has_scrub:
         logger.warning("--scrub requires --fd-threshold to be set. Ignoring --scrub.")
+
+
+def _apply_config_dict(target, source_dict):
+    """Apply dictionary values to a dataclass instance.
+
+    Handles nested dataclasses (CensoringConfig, MotionCensoringConfig)
+    and the 'regressors' shorthand in config files.
+    """
+    for key, value in source_dict.items():
+        # Handle 'regressors' shorthand: a dict mapping source keys to column lists
+        if key == 'regressors' and isinstance(value, dict) and hasattr(target, 'confounds'):
+            if 'fmriprep' in value:
+                target.confounds = value['fmriprep']
+            extra = {k: v for k, v in value.items() if k != 'fmriprep'}
+            if extra:
+                target.extra_regressors = extra
+            continue
+
+        if not hasattr(target, key):
+            continue
+        current = getattr(target, key)
+        if hasattr(current, '__dataclass_fields__') and isinstance(value, dict):
+            _apply_config_dict(current, value)
+        else:
+            setattr(target, key, value)
 
 
 if __name__ == "__main__":

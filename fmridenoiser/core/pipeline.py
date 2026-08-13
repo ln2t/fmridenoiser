@@ -21,9 +21,9 @@ import pandas as pd
 
 from fmridenoiser.config.defaults import DenoisingConfig
 from fmridenoiser.config.loader import save_config
-from fmridenoiser.io.bids import create_bids_layout, query_participant_files
+from fmridenoiser.io.bids import create_bids_layout, query_participant_files, find_derivative_regressor_files
 from fmridenoiser.io.paths import create_dataset_description, validate_bids_dir
-from fmridenoiser.io.readers import get_repetition_time
+from fmridenoiser.io.readers import get_repetition_time, load_confounds
 from fmridenoiser.io.masks import find_brain_masks, copy_brain_masks, resample_masks_to_reference
 from fmridenoiser.preprocessing.resampling import (
     check_geometric_consistency,
@@ -166,6 +166,23 @@ def run_denoising_pipeline(
                 "Please check your BIDS entities and fMRIPrep outputs."
             )
 
+        # === Step 2b: Find extra regressor files ===
+        extra_regressor_files = {}  # {source_key: [path_per_func_file]}
+        if config.extra_regressors:
+            log_section(logger, "External Regressor Discovery")
+            for source_key, source_cols in config.extra_regressors.items():
+                if derivatives is None or source_key not in derivatives:
+                    raise BIDSError(
+                        f"Regressor source '{source_key}' specified in --regressors "
+                        f"but no matching --derivatives {source_key}=PATH was provided."
+                    )
+                derivative_path = derivatives[source_key]
+                logger.info(f"Finding {source_key} regressor files from {derivative_path}")
+                extra_regressor_files[source_key] = find_derivative_regressor_files(
+                    bids_dir, derivative_path, files['func'], logger
+                )
+                logger.info(f"Found {len(extra_regressor_files[source_key])} {source_key} regressor file(s)")
+
         # === Step 3: Geometric consistency check ===
         log_section(logger, "Geometric Consistency")
 
@@ -279,6 +296,35 @@ def run_denoising_pipeline(
                     label=config.label, subfolder="func"
                 )
 
+                # Load and merge confounds from all sources
+                preloaded_confounds = None
+                preloaded_confound_names = None
+                regressor_sources = None
+
+                if config.extra_regressors:
+                    # Load fmriprep confounds
+                    fmriprep_confounds, fmriprep_names = load_confounds(
+                        confounds_path, config.confounds
+                    )
+                    all_confounds = [fmriprep_confounds]
+                    all_names = list(fmriprep_names)
+                    regressor_sources = {'fmriprep': list(fmriprep_names)}
+
+                    # Load extra source confounds
+                    for source_key, source_cols in config.extra_regressors.items():
+                        extra_path = Path(extra_regressor_files[source_key][i])
+                        extra_conf, extra_names = load_confounds(extra_path, source_cols)
+                        all_confounds.append(extra_conf)
+                        all_names.extend(extra_names)
+                        regressor_sources[source_key] = list(extra_names)
+                        logger.debug(
+                            f"  Loaded {len(extra_names)} regressor(s) from {source_key}: "
+                            f"{extra_names[:5]}{'...' if len(extra_names) > 5 else ''}"
+                        )
+
+                    preloaded_confounds = np.hstack(all_confounds)
+                    preloaded_confound_names = all_names
+
                 denoise_image(
                     input_for_denoise,
                     confounds_path,
@@ -288,6 +334,9 @@ def run_denoising_pipeline(
                     denoised_path,
                     logger,
                     overwrite=config.overwrite,
+                    preloaded_confounds=preloaded_confounds,
+                    preloaded_confound_names=preloaded_confound_names,
+                    regressor_sources=regressor_sources,
                 )
                 outputs['denoised'].append(denoised_path)
 
