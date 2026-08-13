@@ -307,11 +307,13 @@ def run_denoising_pipeline(
                 preloaded_confounds = None
                 preloaded_confound_names = None
                 regressor_sources = None
+                regressor_source_files = None
 
                 if config.extra_regressors:
                     all_confounds = []
                     all_names = []
                     regressor_sources = {}
+                    regressor_source_files = {}
 
                     # Load fMRIPrep confounds when requested.
                     if config.confounds:
@@ -321,6 +323,7 @@ def run_denoising_pipeline(
                         all_confounds.append(fmriprep_confounds)
                         all_names.extend(fmriprep_names)
                         regressor_sources['fmriprep'] = list(fmriprep_names)
+                        regressor_source_files['fmriprep'] = str(confounds_path)
 
                     # Load extra source confounds
                     for source_key, source_cols in config.extra_regressors.items():
@@ -329,6 +332,7 @@ def run_denoising_pipeline(
                         all_confounds.append(extra_conf)
                         all_names.extend(extra_names)
                         regressor_sources[source_key] = list(extra_names)
+                        regressor_source_files[source_key] = str(extra_path)
                         logger.debug(
                             f"  Loaded {len(extra_names)} regressor(s) from {source_key}: "
                             f"{extra_names[:5]}{'...' if len(extra_names) > 5 else ''}"
@@ -350,6 +354,7 @@ def run_denoising_pipeline(
                     preloaded_confounds=preloaded_confounds,
                     preloaded_confound_names=preloaded_confound_names,
                     regressor_sources=regressor_sources,
+                    regressor_source_files=regressor_source_files,
                 )
                 outputs['denoised'].append(denoised_path)
 

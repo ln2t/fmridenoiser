@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import logging
 import json
+import csv
 import nibabel as nib
 from nilearn import image
 import numpy as np
@@ -25,6 +26,7 @@ def denoise_image(
     preloaded_confounds: Optional[np.ndarray] = None,
     preloaded_confound_names: Optional[List[str]] = None,
     regressor_sources: Optional[Dict[str, List[str]]] = None,
+    regressor_source_files: Optional[Dict[str, str]] = None,
 ) -> Path:
     """Denoise functional image using confound regression and filtering.
     
@@ -41,24 +43,11 @@ def denoise_image(
         preloaded_confounds: Optional pre-loaded confounds array (e.g. merged multi-source)
         preloaded_confound_names: Column names for preloaded confounds
         regressor_sources: Optional dict mapping source keys to column name lists (for sidecar)
+        regressor_source_files: Optional dict mapping source keys to source TSV paths
     
     Returns:
         Path to denoised image
     """
-    if output_path.exists() and not overwrite:
-        all_names = preloaded_confound_names if preloaded_confound_names else confound_names
-        _validate_existing_denoised_file(
-            output_path=output_path,
-            confound_names=all_names,
-            high_pass=high_pass,
-            low_pass=low_pass,
-            logger=logger,
-        )
-        logger.info(f"Denoised file exists with matching parameters, skipping: {output_path.name}")
-        return output_path
-    
-    logger.info(f"Denoising {img_path.name}")
-    
     try:
         if preloaded_confounds is not None and preloaded_confound_names is not None:
             confounds = preloaded_confounds
@@ -71,6 +60,29 @@ def denoise_image(
                 confounds, expanded_names = None, []
                 logger.debug("  No regressors selected; skipping confound regression")
         logger.debug(f"  Loaded {len(expanded_names)} confound(s): {expanded_names[:5]}{'...' if len(expanded_names) > 5 else ''}")
+
+        if output_path.exists() and not overwrite:
+            _validate_existing_denoised_file(
+                output_path=output_path,
+                confound_names=expanded_names,
+                high_pass=high_pass,
+                low_pass=low_pass,
+                logger=logger,
+            )
+            _save_regressors_outputs(
+                output_path=output_path,
+                confounds=confounds,
+                expanded_names=expanded_names,
+                requested_confound_names=confound_names,
+                regressor_sources=regressor_sources,
+                regressor_source_files=regressor_source_files,
+                default_source_file=confounds_path,
+                overwrite_existing=False,
+            )
+            logger.info(f"Denoised file exists with matching parameters, skipping: {output_path.name}")
+            return output_path
+
+        logger.info(f"Denoising {img_path.name}")
         
         if t_r is None:
             json_path = img_path.with_suffix('').with_suffix('.json')
@@ -129,6 +141,17 @@ def denoise_image(
         sidecar_path = output_path.with_suffix('').with_suffix('.json')
         with sidecar_path.open('w') as f:
             json.dump(sidecar_data, f, indent=2)
+
+        _save_regressors_outputs(
+            output_path=output_path,
+            confounds=confounds,
+            expanded_names=expanded_names,
+            requested_confound_names=confound_names,
+            regressor_sources=regressor_sources,
+            regressor_source_files=regressor_source_files,
+            default_source_file=confounds_path,
+            overwrite_existing=True,
+        )
         
         logger.debug(f"  Saved to: {output_path}")
         return output_path
@@ -290,3 +313,68 @@ def _validate_existing_denoised_file(
         )
     
     logger.debug(f"  Validated existing denoised file parameters match current configuration")
+
+
+def _save_regressors_outputs(
+    output_path: Path,
+    confounds: Optional[np.ndarray],
+    expanded_names: List[str],
+    requested_confound_names: List[str],
+    regressor_sources: Optional[Dict[str, List[str]]],
+    regressor_source_files: Optional[Dict[str, str]],
+    default_source_file: Optional[Path],
+    overwrite_existing: bool,
+) -> None:
+    """Save BIDS-compliant regressors TSV and JSON sidecar for denoising outputs."""
+    if confounds is None or not expanded_names:
+        return
+
+    regressors_tsv_path, regressors_json_path = _get_regressors_output_paths(output_path)
+    if regressors_tsv_path.exists() and not overwrite_existing:
+        return
+
+    regressors_tsv_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with regressors_tsv_path.open('w', newline='') as f:
+        writer = csv.writer(f, delimiter='\t')
+        writer.writerow(expanded_names)
+        writer.writerows(confounds)
+
+    resolved_sources = regressor_sources or {'fmriprep': list(expanded_names)}
+    resolved_source_files = regressor_source_files or {}
+    if not resolved_source_files and default_source_file is not None:
+        resolved_source_files = {'fmriprep': str(default_source_file)}
+
+    sidecar_data = {
+        'Description': 'Regressors used for denoising confound regression',
+        'RequestedConfounds': requested_confound_names,
+        'ExpandedConfounds': expanded_names,
+        'RegressorSources': resolved_sources,
+        'RegressorSourceFiles': resolved_source_files,
+        'Sampling': 'One row per fMRI volume',
+        'NRows': int(confounds.shape[0]),
+        'NRegressors': int(len(expanded_names)),
+    }
+
+    with regressors_json_path.open('w') as f:
+        json.dump(sidecar_data, f, indent=2)
+
+
+def _get_regressors_output_paths(denoised_output_path: Path) -> Tuple[Path, Path]:
+    """Build regressors TSV/JSON paths mirroring a denoised bold filename."""
+    name = denoised_output_path.name
+    if name.endswith('.nii.gz'):
+        stem = name[:-7]
+    elif name.endswith('.nii'):
+        stem = name[:-4]
+    else:
+        stem = denoised_output_path.stem
+
+    if stem.endswith('_bold'):
+        stem = stem[:-5]
+
+    regressor_stem = f"{stem}_regressors"
+    return (
+        denoised_output_path.with_name(f"{regressor_stem}.tsv"),
+        denoised_output_path.with_name(f"{regressor_stem}.json"),
+    )
