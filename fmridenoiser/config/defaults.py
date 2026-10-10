@@ -54,7 +54,7 @@ class CensoringConfig:
 
 @dataclass
 class TemporalFilteringConfig:
-    """Configuration for optional post-denoising temporal filtering.
+    """Configuration for optional temporal filtering before nuisance fitting.
 
     Attributes:
         enabled: Whether Gaussian temporal filtering is enabled.
@@ -83,7 +83,7 @@ class DenoisingConfig:
         low_pass: Low-pass filter cutoff in Hz (optional)
         zscore: Whether to z-score voxel time series during denoising
         detrend: Whether to detrend voxel time series during denoising
-        temporal_filtering: Optional post-denoising Gaussian temporal filtering
+        temporal_filtering: Optional Gaussian temporal filtering before nuisance fitting
         ica_aroma: Use ICA-AROMA denoised files
         harmonize_geometry: Check geometry across all functional images and
             resample to a reference geometry when needed

@@ -7,6 +7,7 @@ import json
 import csv
 import hashlib
 import nilearn
+import scipy
 import nibabel as nib
 from nilearn.signal import clean, butterworth
 from scipy.interpolate import CubicSpline
@@ -14,7 +15,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
 from fmridenoiser.config.defaults import TemporalFilteringConfig
-from fmridenoiser.io.readers import load_confounds, get_repetition_time
+from fmridenoiser.io.readers import load_confounds, get_repetition_time, impute_retained_confounds
+from fmridenoiser.core.version import __version__
 from fmridenoiser.utils.exceptions import PreprocessingError
 
 
@@ -48,8 +50,8 @@ def denoise_image(
 ) -> Path:
     """Clean retained observations on the original acquisition grid.
 
-    Butterworth processing uses Nilearn's interpolation/filter/censor/regress
-    order. Linear drift is a nuisance column evaluated at original times,
+    Butterworth processing explicitly interpolates original-time retained
+    observations, filters signals and nuisance columns, and fits retained rows. Linear drift is a nuisance column evaluated at original times,
     including when no frequency filter is selected. Excluded output positions
     are NaN placeholders, never observations. The separate baseline image is
     the retained voxel mean before any temporal transformation.
@@ -91,20 +93,29 @@ def denoise_image(
             confounds = np.asarray(preloaded_confounds, dtype=float).copy()
             expanded_names = list(preloaded_confound_names)
         elif confound_names:
-            confounds, expanded_names = load_confounds(confounds_path, confound_names)
+            confounds, expanded_names = load_confounds(confounds_path, confound_names, impute=False)
         else:
             confounds, expanded_names = None, []
+        imputed_counts = []
         if confounds is not None:
             if confounds.ndim == 1:
                 confounds = confounds[:, None]
-            if confounds.shape != (n_volumes, len(expanded_names)) or not np.isfinite(confounds[keep]).all():
-                raise ValueError('Confounds must be finite at retained volumes and match the original acquisition grid')
+            if confounds.shape != (n_volumes, len(expanded_names)):
+                raise ValueError('Confounds must match the original acquisition grid and selected column names')
+            confounds, imputed = impute_retained_confounds(confounds, keep)
+            imputed_counts = imputed.tolist()
         data = img.get_fdata().reshape((-1, n_volumes)).T
         if not np.isfinite(data[keep]).all():
             raise ValueError('Input image contains non-finite retained observations')
         baseline = data[keep].mean(axis=0)
         processing = {
-            'Method': 'scipy.CubicSpline+nilearn.signal.butterworth+nilearn.signal.clean', 'NilearnVersion': nilearn.__version__,
+            'Method': 'scipy.CubicSpline+nilearn.signal.butterworth+nilearn.signal.clean',
+            'Software': 'fmridenoiser', 'SoftwareVersion': __version__,
+            'ImplementationSHA256': sha256_file(Path(__file__)),
+            'ConfoundMissingValuePolicy': 'mean_of_finite_retained_values',
+            'ConfoundRetainedImputedCounts': imputed_counts, 'NilearnVersion': nilearn.__version__, 'SciPyVersion': scipy.__version__,
+            'ButterworthOrder': 5 if high_pass is not None or low_pass is not None else None,
+            'ButterworthPadding': 'odd_default_padlen' if high_pass is not None or low_pass is not None else None,
             'Filter': 'gaussian_highpass' if temporal_filtering.enabled else ('butterworth' if high_pass is not None or low_pass is not None else 'none'),
             'HighPass_Hz': high_pass, 'LowPass_Hz': low_pass,
             'GaussianSigmaSeconds': temporal_filtering.sigma_seconds if temporal_filtering.enabled else None,
@@ -203,6 +214,8 @@ def denoise_image(
             'SourceImage': str(img_path), 'SourceImageSHA256': source_hash,
             'RepetitionTime': t_r, 'Confounds': list(confound_names), 'ExpandedConfounds': expanded_names,
             'ConfoundsSHA256': confound_hash, 'Standardized': zscore, 'Detrended': detrend,
+            'ConfoundsSourceFile': str(confounds_path),
+            'ConfoundsSourceFileSHA256': sha256_file(confounds_path) if Path(confounds_path).is_file() else None,
             'HighPass_Hz': high_pass, 'LowPass_Hz': low_pass,
             'TemporalFilterEnabled': temporal_filtering.enabled,
             'TemporalFilterSigmaSeconds': temporal_filtering.sigma_seconds,
@@ -392,9 +405,13 @@ def _save_regressors_outputs(
         writer.writerow(expanded_names)
         writer.writerows(confounds)
 
-    resolved_sources = regressor_sources or {'fmriprep': list(expanded_names)}
-    resolved_source_files = regressor_source_files or {}
-    if not resolved_source_files and default_source_file is not None:
+    generated = [name for name in expanded_names if name == 'original_time_linear_drift']
+    resolved_sources = dict(regressor_sources or {'fmriprep': [name for name in expanded_names if name not in generated]})
+    resolved_source_files = dict(regressor_source_files or {})
+    if generated:
+        resolved_sources['fmridenoiser_generated'] = generated
+        resolved_source_files['fmridenoiser_generated'] = 'original acquisition times (seconds)'
+    if 'fmriprep' not in resolved_source_files and default_source_file is not None and resolved_sources.get('fmriprep'):
         resolved_source_files = {'fmriprep': str(default_source_file)}
 
     sidecar_data = {

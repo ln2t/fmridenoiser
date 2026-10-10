@@ -35,7 +35,7 @@ setup(
         "colorama>=0.4.6",
         "tqdm>=4.65.0",
     ],
-    extras_require={"test": ["pytest>=7.2"]},
+    extras_require={"test": ["pytest>=7.2", "jsonschema>=4"]},
     entry_points={
         "console_scripts": [
             "fmridenoiser=fmridenoiser.__main__:main",

@@ -128,14 +128,15 @@ def query_participant_files(
             'invalid_filters': 'allow',
         }
         
-        for entity in ['session', 'task', 'run']:
+        for entity in ['session', 'task', 'run', 'acquisition', 'reconstruction', 'direction']:
             if entity in func_file.entities:
                 confounds_query[entity] = func_file.entities[entity]
         
         confounds = layout.get(**confounds_query)
         
-        if len(confounds) == 0:
-            raise ValueError(f"No confounds file found for {func_file.filename}")
+        if len(confounds) != 1:
+            candidates = [item.path for item in confounds]
+            raise ValueError(f'Expected exactly one confounds file for {func_file.filename}; found {len(confounds)}: {candidates}')
         
         confounds_files.append(confounds[0].path)
     

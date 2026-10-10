@@ -63,6 +63,17 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     # Load config file if provided
     if args.config:
         file_config = load_config_file(args.config)
+        # File-selected strategy supplies defaults; explicit file values then override them.
+        if file_config.get('denoising_strategy'):
+            file_strategy = get_denoising_strategy(file_config['denoising_strategy'])
+            config.denoising_strategy = file_config['denoising_strategy']
+            config.confounds = list(file_strategy.confounds)
+            if file_strategy.fd_threshold is not None:
+                config.censoring.enabled = True
+                config.censoring.motion_censoring = MotionCensoringConfig(
+                    enabled=True, fd_threshold=file_strategy.fd_threshold,
+                    min_segment_length=file_strategy.min_segment_length,
+                )
         _apply_config_dict(config, file_config)
         logger.info(f"Loaded configuration from {args.config}")
 
@@ -84,13 +95,10 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
 
         # Apply strategy censoring if present (e.g. scrubbing5)
         if strategy.fd_threshold is not None:
-            config.censoring = CensoringConfig(
-                enabled=True,
-                motion_censoring=MotionCensoringConfig(
-                    enabled=True,
-                    fd_threshold=strategy.fd_threshold,
-                    min_segment_length=strategy.min_segment_length,
-                ),
+            config.censoring.enabled = True
+            config.censoring.motion_censoring = MotionCensoringConfig(
+                enabled=True, fd_threshold=strategy.fd_threshold,
+                min_segment_length=strategy.min_segment_length,
             )
 
     # CLI overrides for BIDS filters

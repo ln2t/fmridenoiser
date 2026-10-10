@@ -4,8 +4,8 @@ This module orchestrates the complete participant-level denoising workflow:
 1. BIDS layout creation and fMRIPrep file discovery
 2. Geometric consistency checking across all subjects
 3. Resampling if needed
-4. Denoising (confound regression + temporal filtering)
-5. FD-based temporal censoring (optional)
+4. Determine temporal exclusions on the original acquisition grid
+5. Censor-aware filtering and retained-sample nuisance regression
 6. Output saving with BIDS-compliant names and JSON sidecars
 7. HTML report generation
 8. Brain mask copying from fMRIPrep outputs
@@ -353,7 +353,7 @@ def run_denoising_pipeline(
                     # Load fMRIPrep confounds when requested.
                     if config.confounds:
                         fmriprep_confounds, fmriprep_names = load_confounds(
-                            confounds_path, config.confounds
+                            confounds_path, config.confounds, impute=False
                         )
                         all_confounds.append(fmriprep_confounds)
                         all_names.extend(fmriprep_names)
@@ -363,7 +363,7 @@ def run_denoising_pipeline(
                     # Load extra source confounds
                     for source_key, source_cols in config.extra_regressors.items():
                         extra_path = Path(extra_regressor_files[source_key][i])
-                        extra_conf, extra_names = load_confounds(extra_path, source_cols)
+                        extra_conf, extra_names = load_confounds(extra_path, source_cols, impute=False)
                         all_confounds.append(extra_conf)
                         all_names.extend(extra_names)
                         regressor_sources[source_key] = list(extra_names)
@@ -442,6 +442,8 @@ def run_denoising_pipeline(
                         censored_path, censoring_summary, config, source_path=func_path,
                         tr=censor.tr, processing_metadata=history,
                     )
+                    # Both representations inherit identical cleaning and censoring history.
+                    history = json.loads(censored_path.with_suffix('').with_suffix('.json').read_text())
                     uncensored_path = _get_output_path(
                         output_dir, file_entities, "uncensored", "bold", ".nii.gz",
                         label=config.label, subfolder="func"
@@ -555,13 +557,13 @@ def _apply_temporal_censoring(
         confounds_df = pd.read_csv(confounds_path, sep='\t')
         censor.apply_motion_censoring(confounds_df)
 
-        min_seg = config.censoring.motion_censoring.min_segment_length
-        if min_seg > 0:
-            censor.apply_segment_filtering(min_seg)
-
     # Apply custom mask if provided
     if config.censoring.custom_mask_file:
         censor.apply_custom_mask(config.censoring.custom_mask_file)
+
+    min_seg = config.censoring.motion_censoring.min_segment_length
+    if min_seg > 0:
+        censor.apply_segment_filtering(min_seg)
 
     # Validate
     censor.validate()
@@ -894,7 +896,12 @@ def _get_output_path(
     sub_dir.mkdir(parents=True, exist_ok=True)
 
     parts = []
-    entity_order = ['sub', 'ses', 'task', 'run', 'space', 'denoise', 'censoring']
+    entity_order = ['sub', 'ses', 'task', 'acq', 'ce', 'rec', 'dir', 'run', 'echo', 'part',
+                    'space', 'res', 'den', 'hemi', 'denoise', 'censoring']
+    # Preserve additional source entities too; dropping res/acq/echo can overwrite
+    # distinct acquisitions or processing grids that share subject/task/run.
+    entity_order += sorted(key for key in entities if key not in entity_order
+                           and key != 'desc' and not (key == 'label' and label))
     for key in entity_order:
         if key in entities and entities[key]:
             parts.append(f"{key}-{entities[key]}")

@@ -50,10 +50,10 @@ def create_parser() -> argparse.ArgumentParser:
             to fMRI data preprocessed with fMRIPrep. Temporal filtering is optional.
                                                 Cutoff-based filtering uses --high-pass/--low-pass (Hz cutoffs).
                                                 Gaussian filtering uses --temporal-filter-sigma (smooth high-pass-like trend removal).
-                                                Both methods can be combined, but that may yield unintuitive spectra.
+                                                Choose one filter family; Gaussian with censoring is unsupported.
                         Z-scoring is optional and disabled by default (enable with --zscore).
                         Detrending is optional and disabled by default (enable with --detrend).
-                                                Optional Gaussian temporal filtering can also be applied after denoising.
+                                                Optional Gaussian temporal filtering can alternatively be applied before nuisance fitting.
             It can also perform FD-based temporal censoring (motion scrubbing).
 
       Output denoised files are BIDS-compliant and can be used as input to
@@ -62,10 +62,10 @@ def create_parser() -> argparse.ArgumentParser:
     {Colors.BOLD}Workflow:{Colors.END}
       1. Discover preprocessed fMRI files from fMRIPrep
             2. Optionally harmonize image geometry across subjects
-            3. Apply denoising (confound regression + bandpass filtering)
-            4. Optionally apply post-denoising Gaussian temporal filtering
-            5. Optionally apply FD-based temporal censoring
-            6. Save BIDS-compliant denoised outputs with JSON sidecars
+            3. Determine optional FD/dummy-scan exclusions before temporal cleaning
+            4. Filter original-grid signals and nuisance columns when requested
+            5. Fit nuisance effects on retained original-time observations
+            6. Save cleaned outputs, original-time mapping and baseline provenance
     """)
 
     epilog = textwrap.dedent(f"""
@@ -90,9 +90,9 @@ def create_parser() -> argparse.ArgumentParser:
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --high-pass 0.008 --low-pass 0.1
 
-      {Colors.YELLOW}# Combining cutoff-based and Gaussian filtering is allowed but may produce unintuitive spectra{Colors.END}
+      {Colors.YELLOW}# Butterworth band-pass filtering (choose one temporal filter family){Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
-          --high-pass 0.008 --low-pass 0.1 --temporal-filter-sigma 12
+          --high-pass 0.008 --low-pass 0.1
 
       {Colors.YELLOW}# Enable z-scoring during denoising{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
@@ -102,11 +102,11 @@ def create_parser() -> argparse.ArgumentParser:
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --detrend
 
-      {Colors.YELLOW}# Apply post-denoising Gaussian temporal filtering with DC restoration{Colors.END}
+      {Colors.YELLOW}# Apply Gaussian temporal filtering before nuisance fitting with DC restoration{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --temporal-filter-sigma 12 --temporal-filter-restore-dc
 
-      {Colors.YELLOW}# Apply post-denoising Gaussian temporal filtering without DC restoration{Colors.END}
+      {Colors.YELLOW}# Apply Gaussian temporal filtering before nuisance fitting without DC restoration{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --temporal-filter-sigma 12 --no-temporal-filter-restore-dc
 
@@ -354,7 +354,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="high_pass",
-        help="Cutoff-based high-pass filter in Hz (hard frequency cutoff). If omitted, high-pass filtering is disabled.",
+        help="Butterworth high-pass cutoff parameter in Hz. If omitted, high-pass filtering is disabled.",
     )
 
     preproc.add_argument(
@@ -362,7 +362,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="low_pass",
-        help="Cutoff-based low-pass filter in Hz (hard frequency cutoff). If omitted, low-pass filtering is disabled.",
+        help="Butterworth low-pass cutoff parameter in Hz. If omitted, low-pass filtering is disabled.",
     )
 
     preproc.add_argument(
@@ -382,7 +382,7 @@ def create_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="temporal_filtering_enabled",
         default=argparse.SUPPRESS,
-        help="Enable post-denoising Gaussian temporal filtering. Requires --temporal-filter-sigma or a config file value.",
+        help="Enable Gaussian temporal filtering before nuisance fitting. Requires --temporal-filter-sigma or a config file value.",
     )
 
     preproc.add_argument(
@@ -390,7 +390,7 @@ def create_parser() -> argparse.ArgumentParser:
         action="store_false",
         dest="temporal_filtering_enabled",
         default=argparse.SUPPRESS,
-        help="Disable post-denoising Gaussian temporal filtering, including config-defined values.",
+        help="Disable Gaussian temporal filtering before nuisance fitting, including config-defined values.",
     )
 
     preproc.add_argument(
@@ -398,7 +398,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         type=float,
         dest="temporal_filter_sigma",
-        help="Gaussian sigma in seconds for optional post-denoising temporal filtering (smooth high-pass-like trend removal). Setting this enables the filter unless --no-temporal-filtering is also given. Combining this with --high-pass/--low-pass is allowed but may yield unintuitive spectra.",
+        help="Gaussian sigma in seconds for optional temporal filtering before nuisance fitting (smooth high-pass-like trend removal). Setting this enables the filter unless --no-temporal-filtering is also given. Cannot be combined with censoring or --high-pass/--low-pass.",
     )
 
     preproc.add_argument(
@@ -406,7 +406,7 @@ def create_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="temporal_filter_restore_dc",
         default=argparse.SUPPRESS,
-        help="Restore the original DC component after post-denoising Gaussian temporal filtering.",
+        help="Restore the original DC component after Gaussian temporal filtering before nuisance fitting.",
     )
 
     preproc.add_argument(
@@ -414,7 +414,7 @@ def create_parser() -> argparse.ArgumentParser:
         action="store_false",
         dest="temporal_filter_restore_dc",
         default=argparse.SUPPRESS,
-        help="Do not restore the original DC component after post-denoising Gaussian temporal filtering.",
+        help="Do not restore the original DC component after Gaussian temporal filtering before nuisance fitting.",
     )
 
     preproc.add_argument(
@@ -484,7 +484,7 @@ def create_parser() -> argparse.ArgumentParser:
     censoring.add_argument(
         "--save-uncensored",
         action="store_true",
-        help="Also retain the full-length denoised image and its original time grid when censoring is enabled.",
+        help="Also save a full-length denoised image on the original time grid with NaN placeholders at excluded positions. The usual censored image and keep/drop mapping are preserved; no duplicate is saved without censoring.",
     )
 
     return parser

@@ -53,6 +53,10 @@ def test_actual_orchestration_exports_only_requested_representations(tmp_path, m
     metadata = json.loads(primary.with_suffix("").with_suffix(".json").read_text())
     baseline = nib.load(primary.parent / metadata["BaselineImage"]).get_fdata()
     np.testing.assert_allclose(baseline, original[..., keep].mean(axis=-1))
+    import jsonschema
+    from pathlib import Path
+    schema = json.loads((Path(__file__).parents[1] / "docs/contracts/cleaned-bold-1.0.0.schema.json").read_text())
+    jsonschema.validate(metadata, schema)
     assert metadata["ContractVersion"] == "1.0.0"
     assert metadata["SignalScaling"] == "original_units"
     assert metadata["EstimatorSupport"] == "cleaned_signal"
@@ -69,7 +73,8 @@ def test_actual_orchestration_exports_only_requested_representations(tmp_path, m
             np.testing.assert_array_equal(full[..., keep], nib.load(primary).get_fdata())
             assert np.isnan(full[..., ~keep]).all()
             optional = json.loads(result["uncensored"][0].with_suffix("").with_suffix(".json").read_text())
-            for key in ["ExpandedConfounds", "BaselineImage", "TemporalProcessing", "SourceImageSHA256"]:
+            jsonschema.validate(optional, schema)
+            for key in ["MotionCensoring", "ExpandedConfounds", "BaselineImage", "TemporalProcessing", "SourceImageSHA256"]:
                 assert optional[key] == metadata[key]
 
 
@@ -146,3 +151,86 @@ def test_standardization_is_declared_without_changing_baseline_units(tmp_path):
     metadata = json.loads(out.with_suffix("").with_suffix(".json").read_text())
     assert metadata["SignalScaling"] == "zscore_sample"
     np.testing.assert_allclose(nib.load(out.parent / metadata["BaselineImage"]).get_fdata(), values.mean(axis=-1))
+
+
+def test_config_strategy_and_optional_export_survive_cli_strategy(tmp_path):
+    from fmridenoiser.cli import create_parser
+    from fmridenoiser.__main__ import _build_config
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"denoising_strategy": "minimal", "censoring": {"save_uncensored": True}}))
+    args = create_parser().parse_args(["/data/bids", "/data/out", "participant", "--config", str(config_file)])
+    configured = _build_config(args, logging.getLogger("test"))
+    assert configured.confounds == ["trans_x", "trans_y", "trans_z", "rot_x", "rot_y", "rot_z"]
+    args = create_parser().parse_args(["/data/bids", "/data/out", "participant", "--config", str(config_file), "--strategy", "scrubbing5"])
+    configured = _build_config(args, logging.getLogger("test"))
+    assert configured.censoring.save_uncensored is True
+    assert configured.censoring.motion_censoring.fd_threshold == .5
+
+
+def test_documented_config_examples_load_and_validate():
+    from pathlib import Path
+    from fmridenoiser.cli import create_parser
+    from fmridenoiser.__main__ import _build_config
+    examples = Path(__file__).parents[1] / "examples"
+    for example in ["censor_original_grid.yaml", "censor_bandpass.yaml"]:
+        args = create_parser().parse_args(["/data/bids", "/data/out", "participant", "--config", str(examples / example)])
+        config = _build_config(args, logging.getLogger("test"))
+        config.validate()
+        assert config.censoring.save_uncensored
+        assert len(config.confounds) == 8
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_missing_retained_nuisance_uses_only_retained_values(tmp_path, filtered):
+    from fmridenoiser.io.readers import load_confounds
+    _, _, source, confounds_path, values = fixture_dataset(tmp_path)
+    keep = np.ones(120, bool)
+    keep[40] = False
+    cleaned = []
+    for excluded_value in [0., 1.e9]:
+        nuisance = np.sin(np.arange(120) / 9)
+        nuisance[0] = np.nan  # e.g., unavailable first-frame motion derivative.
+        nuisance[40] = excluded_value
+        pd.DataFrame({"motion_derivative": nuisance}).to_csv(confounds_path, sep="\t", index=False)
+        # The public reader also supports an explicit keep mask without modifying read-only pandas arrays.
+        loaded, _ = load_confounds(confounds_path, ["motion_derivative"], sample_mask=keep)
+        assert loaded[0, 0] == pytest.approx(np.nanmean(nuisance[keep]))
+        out = tmp_path / f"desc-nan{excluded_value}_bold.nii.gz"
+        denoise_image(source, confounds_path, ["motion_derivative"],
+            .01 if filtered else None, .1 if filtered else None, False, False,
+            out, logging.getLogger("test"), t_r=3., sample_mask=keep)
+        cleaned.append(nib.load(out).get_fdata()[..., keep])
+        meta = json.loads(out.with_suffix("").with_suffix(".json").read_text())
+        assert meta["TemporalProcessing"]["ConfoundRetainedImputedCounts"] == [1]
+    np.testing.assert_allclose(cleaned[0], cleaned[1], rtol=0, atol=1.e-9)
+
+
+def test_actual_orchestration_preserves_resolution_variants(tmp_path, monkeypatch):
+    raw, derivative, source, confounds, values = fixture_dataset(tmp_path)
+    first = source.with_name(source.name.replace("_desc-preproc", "_res-2_desc-preproc"))
+    source.rename(first)
+    source.with_suffix("").with_suffix(".json").rename(first.with_suffix("").with_suffix(".json"))
+    second = first.with_name(first.name.replace("_res-2_", "_res-3_"))
+    nib.save(nib.Nifti1Image(values + 1, np.eye(4)), second)
+    second.with_suffix("").with_suffix(".json").write_text(first.with_suffix("").with_suffix(".json").read_text())
+    monkeypatch.setattr("fmridenoiser.core.pipeline._generate_denoising_report", lambda **kwargs: None)
+    config = DenoisingConfig(subject=["01"], tasks=["rest"],
+        censoring=CensoringConfig(enabled=True, motion_censoring=MotionCensoringConfig(enabled=True)))
+    outputs = run_denoising_pipeline(raw, tmp_path / "out", config, {"fmriprep": derivative}, logging.getLogger("test"))
+    assert len(outputs["censored"]) == 2
+    assert len(set(outputs["censored"])) == 2
+    assert any("_res-2_" in item.name for item in outputs["censored"])
+    assert any("_res-3_" in item.name for item in outputs["censored"])
+    baseline_paths = []
+    for output in outputs["censored"]:
+        meta = json.loads(output.with_suffix("").with_suffix(".json").read_text())
+        baseline_paths.append(output.parent / meta["BaselineImage"])
+    assert len(set(baseline_paths)) == 2
+
+
+def test_output_filename_keeps_acquisition_reconstruction_echo_and_unknown_entities(tmp_path):
+    from fmridenoiser.core.pipeline import _extract_entities_from_path, _get_output_path
+    source = tmp_path / "sub-01_ses-1_task-rest_acq-fast_rec-moco_dir-AP_run-2_echo-1_part-mag_space-MNI_res-2_custom-a_desc-preproc_bold.nii.gz"
+    result = _get_output_path(tmp_path, _extract_entities_from_path(source), "denoised", "bold", ".nii.gz")
+    for token in ["acq-fast", "rec-moco", "dir-AP", "echo-1", "part-mag", "res-2", "custom-a"]:
+        assert token in result.name

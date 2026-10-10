@@ -33,7 +33,9 @@ def expand_confound_wildcards(
 
 def load_confounds(
     confounds_path: Path,
-    confound_names: List[str]
+    confound_names: List[str],
+    sample_mask: np.ndarray = None,
+    impute: bool = True,
 ) -> Tuple[np.ndarray, List[str]]:
     """Load and extract confounds from TSV file.
     
@@ -75,14 +77,11 @@ def load_confounds(
     if not expanded_names:
         raise ValueError(f"No confounds selected after expanding patterns: {confound_names}")
     
-    confounds = df[expanded_names].values
-    
-    # Handle NaN values
-    if np.any(np.isnan(confounds)):
-        col_means = np.nanmean(confounds, axis=0)
-        nan_mask = np.isnan(confounds)
-        confounds[nan_mask] = np.take(col_means, np.where(nan_mask)[1])
-    
+    confounds = df[expanded_names].to_numpy(dtype=float, copy=True)
+    if impute:
+        keep = np.ones(confounds.shape[0], dtype=bool) if sample_mask is None else np.asarray(sample_mask)
+        confounds, _ = impute_retained_confounds(confounds, keep)
+
     return confounds, expanded_names
 
 
@@ -100,3 +99,29 @@ def get_repetition_time(json_path: Path) -> float:
     if 'RepetitionTime' not in data:
         raise ValueError(f"RepetitionTime not found in {json_path.name}")
     return float(data['RepetitionTime'])
+
+
+def impute_retained_confounds(confounds: np.ndarray, keep: np.ndarray):
+    """Replace missing nuisance entries using finite retained values only.
+
+    Excluded values never influence the fitted nuisance design. NaNs (such as
+    unavailable first-frame motion derivatives) are mean-imputed; retained
+    infinities or columns with no finite retained values are errors.
+    """
+    values = np.asarray(confounds, dtype=float).copy()
+    keep = np.asarray(keep)
+    if keep.shape != (values.shape[0],) or not np.isin(keep, [0, 1]).all():
+        raise ValueError('Confound sample mask must be binary and match the original rows')
+    keep = keep.astype(bool)
+    retained = values[keep]
+    if retained.size == 0 or np.isinf(retained).any():
+        raise ValueError('Retained nuisance values must contain finite observations and no infinities')
+    counts = np.isnan(retained).sum(axis=0)
+    if np.any(np.isfinite(retained).sum(axis=0) == 0):
+        raise ValueError('A nuisance column has no finite retained values; remove it or correct the source')
+    means = np.nanmean(retained, axis=0)
+    rows, cols = np.where(np.isnan(values))
+    values[rows, cols] = means[cols]
+    # Excluded infinities are placeholders only and cannot enter interpolation.
+    values[~keep] = np.where(np.isfinite(values[~keep]), values[~keep], means)
+    return values, counts.astype(int)

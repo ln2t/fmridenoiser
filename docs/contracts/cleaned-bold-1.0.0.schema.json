@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/arovai/fmridenoiser/blob/master/docs/contracts/cleaned-bold-1.0.0.schema.json",
+  "title": "fmridenoiser cleaned BOLD contract 1.0.0",
+  "type": "object",
+  "required": [
+    "ContractVersion",
+    "Representation",
+    "EstimatorSupport",
+    "SignalScaling",
+    "BaselineImage",
+    "BaselineDefinition",
+    "BaselineImageSHA256",
+    "SourceImage",
+    "SourceImageSHA256",
+    "DenoisedImageSHA256",
+    "RepetitionTime",
+    "TemporalProcessing",
+    "VolumesOriginal",
+    "VolumesRetained",
+    "ProcessingFingerprint"
+  ],
+  "properties": {
+    "ContractVersion": {
+      "const": "1.0.0"
+    },
+    "Representation": {
+      "enum": [
+        "full_length",
+        "physically_censored",
+        "full_length_censor_aware"
+      ]
+    },
+    "EstimatorSupport": {
+      "const": "cleaned_signal"
+    },
+    "SignalScaling": {
+      "enum": [
+        "original_units",
+        "zscore_sample"
+      ]
+    },
+    "BaselineDefinition": {
+      "const": "retained_mean_before_temporal_cleaning"
+    },
+    "BaselineImage": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+    },
+    "SampleMask": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+    },
+    "BaselineImageSHA256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "SampleMaskSHA256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "SourceImageSHA256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "DenoisedImageSHA256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "ProcessingFingerprint": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "SourceImage": {
+      "type": "string",
+      "minLength": 1
+    },
+    "RepetitionTime": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "VolumesOriginal": {
+      "type": "integer",
+      "minimum": 3
+    },
+    "VolumesRetained": {
+      "type": "integer",
+      "minimum": 3
+    },
+    "TemporalProcessing": {
+      "type": "object",
+      "required": [
+        "Method",
+        "Filter",
+        "Detrend",
+        "CensoringPolicy",
+        "Standardized"
+      ],
+      "properties": {
+        "Filter": {
+          "enum": [
+            "none",
+            "butterworth",
+            "gaussian_highpass"
+          ]
+        },
+        "Detrend": {
+          "type": "boolean"
+        },
+        "Standardized": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "Representation": {
+            "enum": [
+              "physically_censored",
+              "full_length_censor_aware"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "SampleMask",
+          "SampleMaskSHA256"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": true
+}

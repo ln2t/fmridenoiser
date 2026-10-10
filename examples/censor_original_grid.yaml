@@ -1,0 +1,24 @@
+# Generic cleaned-data export. No downstream analysis is selected here.
+confounds:
+  - csf
+  - white_matter
+  - trans_x
+  - trans_y
+  - trans_z
+  - rot_x
+  - rot_y
+  - rot_z
+high_pass: null
+low_pass: null
+detrend: false
+zscore: false
+censoring:
+  enabled: true
+  save_uncensored: true
+  drop_initial_volumes: 0
+  motion_censoring:
+    enabled: true
+    fd_threshold: 0.5  # millimetres, not centimetres
+    extend_before: 0
+    extend_after: 0
+    min_segment_length: 0
