@@ -1,16 +1,30 @@
 """Functional image denoising."""
 
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, cast
 import logging
 import json
 import csv
+import hashlib
+import nilearn
 import nibabel as nib
-from nilearn import image
+from nilearn.signal import clean, butterworth
+from scipy.interpolate import CubicSpline
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
+from fmridenoiser.config.defaults import TemporalFilteringConfig
 from fmridenoiser.io.readers import load_confounds, get_repetition_time
 from fmridenoiser.utils.exceptions import PreprocessingError
+
+
+def sha256_file(path: Path) -> str:
+    """Identify an input by content rather than filename or modification date."""
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def denoise_image(
@@ -25,150 +39,231 @@ def denoise_image(
     logger: logging.Logger,
     t_r: Optional[float] = None,
     overwrite: bool = True,
+    temporal_filtering: Optional[TemporalFilteringConfig] = None,
     preloaded_confounds: Optional[np.ndarray] = None,
     preloaded_confound_names: Optional[List[str]] = None,
     regressor_sources: Optional[Dict[str, List[str]]] = None,
     regressor_source_files: Optional[Dict[str, str]] = None,
+    sample_mask: Optional[np.ndarray] = None,
 ) -> Path:
-    """Denoise functional image using confound regression and filtering.
-    
-    Args:
-        img_path: Path to functional image
-        confounds_path: Path to confounds TSV file
-        confound_names: List of confound column names to regress out
-        high_pass: High-pass filter cutoff in Hz, or None to disable
-        low_pass: Low-pass filter cutoff in Hz, or None to disable
-        zscore: Whether to z-score voxel time series during denoising
-        detrend: Whether to detrend voxel time series during denoising
-        output_path: Path for denoised output
-        logger: Logger instance
-        t_r: Repetition time in seconds (will be read from JSON if None)
-        overwrite: Whether to overwrite existing file
-        preloaded_confounds: Optional pre-loaded confounds array (e.g. merged multi-source)
-        preloaded_confound_names: Column names for preloaded confounds
-        regressor_sources: Optional dict mapping source keys to column name lists (for sidecar)
-        regressor_source_files: Optional dict mapping source keys to source TSV paths
-    
-    Returns:
-        Path to denoised image
+    """Clean retained observations on the original acquisition grid.
+
+    Butterworth processing uses Nilearn's interpolation/filter/censor/regress
+    order. Linear drift is a nuisance column evaluated at original times,
+    including when no frequency filter is selected. Excluded output positions
+    are NaN placeholders, never observations. The separate baseline image is
+    the retained voxel mean before any temporal transformation.
     """
     try:
-        if preloaded_confounds is not None and preloaded_confound_names is not None:
-            confounds = preloaded_confounds
-            expanded_names = preloaded_confound_names
-            logger.debug(f"  Using preloaded {len(expanded_names)} confound(s) from multiple sources")
-        else:
-            if confound_names:
-                confounds, expanded_names = load_confounds(confounds_path, confound_names)
-            else:
-                confounds, expanded_names = None, []
-                logger.debug("  No regressors selected; skipping confound regression")
-        logger.debug(f"  Loaded {len(expanded_names)} confound(s): {expanded_names[:5]}{'...' if len(expanded_names) > 5 else ''}")
-
-        if output_path.exists() and not overwrite:
-            _validate_existing_denoised_file(
-                output_path=output_path,
-                confound_names=expanded_names,
-                high_pass=high_pass,
-                low_pass=low_pass,
-                standardized=zscore,
-                detrended=detrend,
-                logger=logger,
-            )
-            _save_regressors_outputs(
-                output_path=output_path,
-                confounds=confounds,
-                expanded_names=expanded_names,
-                requested_confound_names=confound_names,
-                regressor_sources=regressor_sources,
-                regressor_source_files=regressor_source_files,
-                default_source_file=confounds_path,
-                overwrite_existing=False,
-            )
-            logger.info(f"Denoised file exists with matching parameters, skipping: {output_path.name}")
-            return output_path
-
-        logger.info(f"Denoising {img_path.name}")
-        
+        temporal_filtering = temporal_filtering or TemporalFilteringConfig()
+        img = cast(nib.Nifti1Image, nib.load(img_path))
+        if len(img.shape) != 4:
+            raise ValueError('Denoising requires a four-dimensional image')
+        n_volumes = img.shape[-1]
+        keep = np.ones(n_volumes, dtype=bool) if sample_mask is None else np.asarray(sample_mask)
+        if keep.shape != (n_volumes,) or not np.all(np.isin(keep, [0, 1])):
+            raise ValueError('sample_mask must contain exactly one binary keep/drop value per original volume')
+        keep = keep.astype(bool)
+        if keep.sum() < 3:
+            raise ValueError('At least three retained observations are required')
+        if temporal_filtering.enabled and not keep.all():
+            raise ValueError('Gaussian temporal filtering with censoring is not supported. Use --high-pass/--low-pass (Butterworth), or disable Gaussian filtering.')
+        if temporal_filtering.enabled and (high_pass is not None or low_pass is not None):
+            raise ValueError('Combining Gaussian and Butterworth temporal filters is unsupported; choose one filter family.')
         if t_r is None:
             json_path = img_path.with_suffix('').with_suffix('.json')
             if json_path.exists():
                 t_r = get_repetition_time(json_path)
-                logger.debug(f"  TR = {t_r}s")
             else:
-                img = nib.load(img_path)
-                if len(img.header.get_zooms()) > 3:
-                    t_r = float(img.header.get_zooms()[3])
-                    logger.debug(f"  TR from header = {t_r}s")
-                else:
-                    logger.warning("  No JSON sidecar and TR not in NIfTI header - filtering will not work correctly")
-        
-        img = nib.load(img_path)
-        clean_kwargs = {
-            'confounds': confounds,
-            'standardize': 'zscore_sample' if zscore else False,
-            'detrend': detrend,
-            't_r': t_r,
-        }
-        if high_pass is not None:
-            clean_kwargs['high_pass'] = high_pass
-        if low_pass is not None:
-            clean_kwargs['low_pass'] = low_pass
-
-        cleaned = image.clean_img(img, **clean_kwargs)
-
-        filter_desc = []
-        if high_pass is not None:
-            filter_desc.append(f"high_pass={high_pass}Hz")
-        if low_pass is not None:
-            filter_desc.append(f"low_pass={low_pass}Hz")
-        if not filter_desc:
-            filter_desc.append("no temporal filtering")
-
-        logger.debug(
-            "  Applied: %s, standardize=%s, detrend=%s",
-            ", ".join(filter_desc),
-            "zscore_sample" if zscore else "False",
-            "True" if detrend else "False",
-        )
-        
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        cleaned.to_filename(str(output_path))
-        
-        sidecar_data = {
-            'Description': 'Denoised fMRI data produced by fmridenoiser',
-            'Confounds': confound_names,
-            'ExpandedConfounds': expanded_names,
-            'HighPass_Hz': high_pass,
-            'LowPass_Hz': low_pass,
+                zooms = img.header.get_zooms()
+                t_r = float(zooms[3]) if len(zooms) > 3 else None
+                unit = img.header.get_xyzt_units()[1]
+                t_r = t_r * {'msec': .001, 'usec': .000001}.get(unit, 1.) if t_r is not None else None
+        if t_r is None or not np.isfinite(t_r) or t_r <= 0:
+            raise ValueError('A finite positive TR in seconds is required')
+        nyquist = .5 / t_r
+        for name, cutoff in [('high_pass', high_pass), ('low_pass', low_pass)]:
+            if cutoff is not None and (not np.isfinite(cutoff) or not 0 < cutoff < nyquist):
+                raise ValueError(f'{name} must be between zero and Nyquist ({nyquist:g} Hz)')
+        if high_pass is not None and low_pass is not None and high_pass >= low_pass:
+            raise ValueError('high_pass must be less than low_pass')
+        if preloaded_confounds is not None and preloaded_confound_names is not None:
+            confounds = np.asarray(preloaded_confounds, dtype=float).copy()
+            expanded_names = list(preloaded_confound_names)
+        elif confound_names:
+            confounds, expanded_names = load_confounds(confounds_path, confound_names)
+        else:
+            confounds, expanded_names = None, []
+        if confounds is not None:
+            if confounds.ndim == 1:
+                confounds = confounds[:, None]
+            if confounds.shape != (n_volumes, len(expanded_names)) or not np.isfinite(confounds[keep]).all():
+                raise ValueError('Confounds must be finite at retained volumes and match the original acquisition grid')
+        data = img.get_fdata().reshape((-1, n_volumes)).T
+        if not np.isfinite(data[keep]).all():
+            raise ValueError('Input image contains non-finite retained observations')
+        baseline = data[keep].mean(axis=0)
+        processing = {
+            'Method': 'scipy.CubicSpline+nilearn.signal.butterworth+nilearn.signal.clean', 'NilearnVersion': nilearn.__version__,
+            'Filter': 'gaussian_highpass' if temporal_filtering.enabled else ('butterworth' if high_pass is not None or low_pass is not None else 'none'),
+            'HighPass_Hz': high_pass, 'LowPass_Hz': low_pass,
+            'GaussianSigmaSeconds': temporal_filtering.sigma_seconds if temporal_filtering.enabled else None,
+            'GaussianRestoreDC': temporal_filtering.restore_dc if temporal_filtering.enabled else None,
+            'Detrend': detrend, 'DetrendDefinition': 'original_acquisition_time_linear_nuisance' if detrend else 'none',
+            'CensoringPolicy': 'interpolate_excluded_before_filter_then_fit_retained' if (high_pass is not None or low_pass is not None) else 'fit_retained_original_times',
+            'Interpolation': 'cubic_spline_interior_no_edge_extrapolation' if (high_pass is not None or low_pass is not None) and not keep.all() else 'none',
+            'Order': 'interpolate/filter_signals_and_nuisance,censor,regress,standardize',
             'Standardized': zscore,
-            'Detrended': detrend,
-            'RepetitionTime': t_r
         }
-
-        if regressor_sources:
-            sidecar_data['RegressorSources'] = regressor_sources
-        
-        sidecar_path = output_path.with_suffix('').with_suffix('.json')
-        with sidecar_path.open('w') as f:
-            json.dump(sidecar_data, f, indent=2)
-
-        _save_regressors_outputs(
-            output_path=output_path,
-            confounds=confounds,
-            expanded_names=expanded_names,
-            requested_confound_names=confound_names,
-            regressor_sources=regressor_sources,
-            regressor_source_files=regressor_source_files,
-            default_source_file=confounds_path,
-            overwrite_existing=True,
+        source_hash = sha256_file(img_path)
+        confound_hash = hashlib.sha256(np.asarray(confounds, dtype='<f8').tobytes()).hexdigest() if confounds is not None else None
+        fingerprint_data = {'SourceImageSHA256': source_hash, 'ConfoundsSHA256': confound_hash,
+                            'ExpandedConfounds': expanded_names, 'Keep': keep.astype(int).tolist(),
+                            'RepetitionTime': t_r, 'TemporalProcessing': processing}
+        fingerprint = hashlib.sha256(json.dumps(fingerprint_data, sort_keys=True).encode()).hexdigest()
+        if output_path.exists() and not overwrite:
+            metadata_path = output_path.with_suffix('').with_suffix('.json')
+            metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+            if metadata.get('ProcessingFingerprint') != fingerprint:
+                raise ValueError('Existing output does not match current input contents, censor mask, or processing. Use --overwrite or a new output directory.')
+            baseline_file = output_path.parent / metadata.get('BaselineImage', '')
+            if (not baseline_file.is_file() or sha256_file(baseline_file) != metadata.get('BaselineImageSHA256')
+                    or sha256_file(output_path) != metadata.get('DenoisedImageSHA256')):
+                raise ValueError('Existing output or baseline artifact is missing or has changed; use --overwrite')
+            return output_path
+        fit_confounds = confounds.copy() if confounds is not None else None
+        fit_names = list(expanded_names)
+        if detrend:
+            trend = np.arange(n_volumes, dtype=float)[:, None] * t_r
+            fit_confounds = trend if fit_confounds is None else np.column_stack((fit_confounds, trend))
+            fit_names.append('original_time_linear_drift')
+        if fit_confounds is not None:
+            design = np.column_stack((np.ones(keep.sum()), fit_confounds[keep]))
+            if np.linalg.matrix_rank(design) >= keep.sum() - 1:
+                raise ValueError('Too few retained observations for the nuisance design; reduce regressors or censoring')
+        if temporal_filtering.enabled:
+            sigma = temporal_filtering.sigma_seconds
+            if sigma is None or not np.isfinite(sigma) or sigma <= 0:
+                raise ValueError('Gaussian sigma must be finite and positive')
+            def gaussian_highpass(values):
+                residual = values - gaussian_filter1d(values, sigma=sigma / t_r, axis=0, mode='nearest')
+                residual -= residual.mean(axis=0, keepdims=True)
+                if temporal_filtering.restore_dc:
+                    residual += values.mean(axis=0, keepdims=True)
+                return residual
+            data = gaussian_highpass(data)
+            if fit_confounds is not None:
+                fit_confounds = gaussian_highpass(fit_confounds)
+        fit_keep = keep
+        if high_pass is not None or low_pass is not None:
+            retained_indices = np.flatnonzero(keep)
+            first, last = retained_indices[0], retained_indices[-1]
+            full_times = np.arange(n_volumes, dtype=float) * t_r
+            interior_times = full_times[first:last + 1]
+            if not keep.all():
+                # Do not delegate interpolation to sample-mask internals: the
+                # keep/drop complement must be boolean and edge extrapolation
+                # would fabricate observations outside the retained support.
+                data = CubicSpline(full_times[keep], data[keep], extrapolate=False)(interior_times)
+                if fit_confounds is not None:
+                    fit_confounds = CubicSpline(full_times[keep], fit_confounds[keep], extrapolate=False)(interior_times)
+                fit_keep = keep[first:last + 1]
+            data = butterworth(data, sampling_rate=1. / t_r, low_pass=low_pass, high_pass=high_pass)
+            if fit_confounds is not None:
+                fit_confounds = butterworth(fit_confounds, sampling_rate=1. / t_r, low_pass=low_pass, high_pass=high_pass)
+        cleaned_retained = clean(
+            data[fit_keep], confounds=fit_confounds[fit_keep] if fit_confounds is not None else None,
+            detrend=False, standardize='zscore_sample' if zscore else None,
+            standardize_confounds=True, filter=False, t_r=t_r,
         )
-        
-        logger.debug(f"  Saved to: {output_path}")
+        if not np.isfinite(cleaned_retained).all():
+            raise ValueError('Temporal cleaning produced non-finite retained observations')
+        full = np.full((n_volumes, baseline.size), np.nan, dtype=float)
+        full[keep] = cleaned_retained
+        header = img.header.copy()
+        if not np.issubdtype(header.get_data_dtype(), np.floating):
+            header.set_data_dtype(np.float32)
+        header.set_xyzt_units(t='sec')
+        zooms = list(header.get_zooms()); zooms[3] = t_r; header.set_zooms(zooms)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        nib.save(nib.Nifti1Image(full.T.reshape(img.shape), img.affine, header), output_path)
+        baseline_path = output_path.with_name(output_path.name.replace('_bold.nii.gz', '_mean.nii.gz'))
+        if baseline_path == output_path:
+            baseline_path = output_path.with_name(output_path.stem + '_mean.nii.gz')
+        nib.save(nib.Nifti1Image(baseline.reshape(img.shape[:3]), img.affine), baseline_path)
+        metadata = {
+            'ContractVersion': '1.0.0', 'Description': 'Temporally cleaned fMRI data produced by fmridenoiser',
+            'EstimatorSupport': 'cleaned_signal',
+            'EstimatorNote': 'Regression on this cleaned signal is not guaranteed equivalent to joint fitting of an external target and nuisance regressors.',
+            'SignalScaling': 'zscore_sample' if zscore else 'original_units',
+            'DenoisedImageSHA256': sha256_file(output_path),
+            'BaselineImage': baseline_path.name,
+            'BaselineDefinition': 'retained_mean_before_temporal_cleaning',
+            'BaselineImageSHA256': sha256_file(baseline_path),
+            'SourceImage': str(img_path), 'SourceImageSHA256': source_hash,
+            'RepetitionTime': t_r, 'Confounds': list(confound_names), 'ExpandedConfounds': expanded_names,
+            'ConfoundsSHA256': confound_hash, 'Standardized': zscore, 'Detrended': detrend,
+            'HighPass_Hz': high_pass, 'LowPass_Hz': low_pass,
+            'TemporalFilterEnabled': temporal_filtering.enabled,
+            'TemporalFilterSigmaSeconds': temporal_filtering.sigma_seconds,
+            'TemporalFilterRestoreDC': temporal_filtering.restore_dc,
+            'TemporalProcessing': processing, 'ProcessingFingerprint': fingerprint,
+            'Representation': 'full_length_censor_aware' if not keep.all() else 'full_length',
+            'CensoredValues': 'NaN placeholders; excluded positions are not observations',
+            'VolumesOriginal': n_volumes, 'VolumesRetained': int(keep.sum()),
+        }
+        if regressor_sources:
+            metadata['RegressorSources'] = regressor_sources
+        if regressor_source_files:
+            metadata['RegressorSourceFiles'] = regressor_source_files
+        _save_regressors_outputs(output_path, fit_confounds, fit_names, confound_names,
+                                 regressor_sources, regressor_source_files, confounds_path, True)
+        if fit_confounds is not None:
+            metadata['RegressorsFile'] = _get_regressors_output_paths(output_path)[0].name
+        output_path.with_suffix('').with_suffix('.json').write_text(json.dumps(metadata, indent=2))
+        baseline_path.with_suffix('').with_suffix('.json').write_text(json.dumps({
+            'Description': 'Retained-volume mean before temporal cleaning',
+            'BaselineDefinition': metadata['BaselineDefinition'], 'SourceImage': str(img_path),
+            'SourceImageSHA256': source_hash, 'VolumesRetained': int(keep.sum()),
+            'ExcludedObservationsIncluded': False, 'SignalScaling': 'original_units',
+        }, indent=2))
         return output_path
-    
-    except Exception as e:
-        raise PreprocessingError(f"Failed to denoise {img_path.name}: {e}")
+    except Exception as exc:
+        raise PreprocessingError(f'Failed to denoise {img_path.name}: {exc}') from exc
+
+
+def _apply_gaussian_temporal_filter(
+    img: nib.Nifti1Image,
+    sigma_seconds: Optional[float],
+    restore_dc: bool,
+    t_r: Optional[float],
+    logger: logging.Logger,
+) -> nib.Nifti1Image:
+    """Apply Gaussian temporal filtering along the time axis."""
+    if sigma_seconds is None:
+        raise PreprocessingError("Gaussian temporal filtering requires sigma_seconds to be set")
+    if t_r is None or t_r <= 0:
+        raise PreprocessingError(
+            "Gaussian temporal filtering requires a valid repetition time (TR) in seconds"
+        )
+
+    sigma_samples = sigma_seconds / t_r
+    logger.debug(
+        "  Applying Gaussian temporal filtering: sigma=%ss (%.3f samples), restore_dc=%s",
+        sigma_seconds,
+        sigma_samples,
+        restore_dc,
+    )
+
+    data = img.get_fdata()
+    lowpass = gaussian_filter1d(data, sigma=sigma_samples, axis=-1, mode='nearest')
+    filtered = data - lowpass
+    filtered = filtered - np.mean(filtered, axis=-1, keepdims=True)
+
+    if restore_dc:
+        filtered = filtered + np.mean(data, axis=-1, keepdims=True)
+
+    return nib.Nifti1Image(filtered, img.affine, img.header)
 
 
 def compute_denoising_quality_metrics(
@@ -270,74 +365,6 @@ def compute_denoising_histogram_data(
         'original_stats': original_stats,
         'denoised_stats': denoised_stats
     }
-
-
-def _validate_existing_denoised_file(
-    output_path: Path,
-    confound_names: List[str],
-    high_pass: Optional[float],
-    low_pass: Optional[float],
-    standardized: bool,
-    detrended: bool,
-    logger: logging.Logger,
-) -> None:
-    """Validate that existing denoised file matches current parameters."""
-    sidecar_path = output_path.with_suffix('').with_suffix('.json')
-    
-    if not sidecar_path.exists():
-        raise PreprocessingError(
-            f"Cannot validate existing denoised file '{output_path.name}': "
-            f"JSON sidecar not found. Delete existing file or set --overwrite to reprocess."
-        )
-    
-    try:
-        with sidecar_path.open('r') as f:
-            existing_params = json.load(f)
-    except json.JSONDecodeError as e:
-        raise PreprocessingError(
-            f"Cannot validate existing denoised file '{output_path.name}': "
-            f"JSON sidecar is corrupted ({e}). Delete existing file or set --overwrite to reprocess."
-        )
-    
-    expected_params = {
-        'Confounds': sorted(confound_names),
-        'HighPass_Hz': high_pass,
-        'LowPass_Hz': low_pass,
-        'Standardized': standardized,
-        'Detrended': detrended,
-    }
-    
-    existing_confounds = sorted(existing_params.get('Confounds', []))
-    existing_high_pass = existing_params.get('HighPass_Hz')
-    existing_low_pass = existing_params.get('LowPass_Hz')
-    existing_standardized = existing_params.get('Standardized')
-    existing_detrended = existing_params.get('Detrended')
-    
-    mismatches = []
-    if existing_confounds != expected_params['Confounds']:
-        mismatches.append(f"  - Confounds: existing={existing_confounds}, requested={expected_params['Confounds']}")
-    if existing_high_pass != expected_params['HighPass_Hz']:
-        mismatches.append(f"  - HighPass_Hz: existing={existing_high_pass}, requested={expected_params['HighPass_Hz']}")
-    if existing_low_pass != expected_params['LowPass_Hz']:
-        mismatches.append(f"  - LowPass_Hz: existing={existing_low_pass}, requested={expected_params['LowPass_Hz']}")
-    if existing_standardized != expected_params['Standardized']:
-        mismatches.append(
-            f"  - Standardized: existing={existing_standardized}, requested={expected_params['Standardized']}"
-        )
-    if existing_detrended != expected_params['Detrended']:
-        mismatches.append(
-            f"  - Detrended: existing={existing_detrended}, requested={expected_params['Detrended']}"
-        )
-    
-    if mismatches:
-        mismatch_details = "\n".join(mismatches)
-        raise PreprocessingError(
-            f"Existing denoised file '{output_path.name}' was created with different parameters!\n\n"
-            f"Parameter mismatches:\n{mismatch_details}\n\n"
-            f"To resolve: delete existing file or set --overwrite to force reprocessing."
-        )
-    
-    logger.debug(f"  Validated existing denoised file parameters match current configuration")
 
 
 def _save_regressors_outputs(

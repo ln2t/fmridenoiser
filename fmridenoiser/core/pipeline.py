@@ -12,6 +12,9 @@ This module orchestrates the complete participant-level denoising workflow:
 """
 
 import logging
+import json
+import shutil
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -33,6 +36,7 @@ from fmridenoiser.preprocessing.resampling import (
 from fmridenoiser.preprocessing.denoising import (
     denoise_image,
     compute_denoising_histogram_data,
+    sha256_file,
 )
 from fmridenoiser.preprocessing.censoring import TemporalCensor
 from fmridenoiser.utils.exceptions import BIDSError, FmriDenoiserError, PreprocessingError
@@ -297,11 +301,42 @@ def run_denoising_pipeline(
 
                 input_img_for_histogram = nib.load(input_for_denoise)
 
+                # Determine exclusions before any temporal transformation.
+                censor = None
+                censoring_summary = None
+                temporary_workspace = None
+                legacy_denoised_path = _get_output_path(
+                    output_dir, file_entities, "denoised", "bold", ".nii.gz",
+                    label=config.label, subfolder="func"
+                )
+                if config.censoring.enabled:
+                    censor, censoring_summary = _apply_temporal_censoring(
+                        denoised_img=func_img, func_path=func_path,
+                        confounds_path=confounds_path, config=config, logger=logger,
+                    )
+                    censoring_entity = censor.get_censoring_entity()
+                    if censoring_entity:
+                        file_entities['censoring'] = censoring_entity
+                    if legacy_denoised_path.exists() and not config.overwrite:
+                        raise PreprocessingError(
+                            f"Legacy full-length output exists: {legacy_denoised_path}. "
+                            "Use --overwrite to replace it with the explicit censoring representations."
+                        )
+                    censored_path = _get_output_path(
+                        output_dir, file_entities, "censored", "bold", ".nii.gz",
+                        label=config.label, subfolder="func"
+                    )
+                    temporary_workspace = TemporaryDirectory(prefix='fmridenoiser-clean-')
+
                 # --- Denoise ---
                 denoised_path = _get_output_path(
                     output_dir, file_entities, "denoised", "bold", ".nii.gz",
                     label=config.label, subfolder="func"
                 )
+
+                if temporary_workspace is not None:
+                    # Full-grid intermediate never appears in the derivatives directory.
+                    denoised_path = Path(temporary_workspace.name) / censored_path.name
 
                 # Load and merge confounds from all sources
                 preloaded_confounds = None
@@ -353,12 +388,15 @@ def run_denoising_pipeline(
                     denoised_path,
                     logger,
                     overwrite=config.overwrite,
+                    temporal_filtering=config.temporal_filtering,
                     preloaded_confounds=preloaded_confounds,
                     preloaded_confound_names=preloaded_confound_names,
                     regressor_sources=regressor_sources,
                     regressor_source_files=regressor_source_files,
+                    sample_mask=censor.mask if censor is not None else None,
                 )
-                outputs['denoised'].append(denoised_path)
+                if censor is None:
+                    outputs['denoised'].append(denoised_path)
 
                 denoised_img = nib.load(denoised_path)
 
@@ -368,35 +406,60 @@ def run_denoising_pipeline(
                     denoised_img=denoised_img,
                 )
 
-                # --- Apply FD-based temporal censoring if enabled ---
-                censor = None
-                censoring_summary = None
-
-                if config.censoring.enabled:
-                    censor, censoring_summary = _apply_temporal_censoring(
-                        denoised_img=denoised_img,
-                        func_path=func_path,
-                        confounds_path=confounds_path,
-                        config=config,
-                        logger=logger,
+                # --- Publish the requested representations ---
+                if censor is not None:
+                    history = json.loads(denoised_path.with_suffix('').with_suffix('.json').read_text())
+                    history['SaveUncensored'] = bool(config.censoring.save_uncensored)
+                    history['OriginalSourceImage'] = str(func_path)
+                    history['OriginalSourceImageSHA256'] = sha256_file(func_path)
+                    history['ProcessedInputImage'] = history['SourceImage']
+                    history['ProcessedInputImageSHA256'] = history['SourceImageSHA256']
+                    history['SourceImage'] = str(func_path)
+                    history['SourceImageSHA256'] = sha256_file(func_path)
+                    baseline_sidecar_path = Path(temporary_workspace.name) / Path(history['BaselineImage']).name.replace('.nii.gz', '.json')
+                    baseline_metadata = json.loads(baseline_sidecar_path.read_text())
+                    baseline_metadata.update({'SourceImage': str(func_path), 'SourceImageSHA256': history['SourceImageSHA256'],
+                                              'ProcessedInputImageSHA256': history['ProcessedInputImageSHA256']})
+                    baseline_sidecar_path.write_text(json.dumps(baseline_metadata, indent=2))
+                    if resampling_info is not None:
+                        history['SpatialProcessing'] = resampling_info
+                    if censored_path.exists() and not config.overwrite:
+                        existing_path = censored_path.with_suffix('').with_suffix('.json')
+                        existing = json.loads(existing_path.read_text()) if existing_path.exists() else {}
+                        if (existing.get('ProcessingFingerprint') != history['ProcessingFingerprint']
+                                or existing.get('SaveUncensored') != history['SaveUncensored']):
+                            raise PreprocessingError(
+                                'Existing censored output has different input contents, censor mask, '
+                                'processing, or export settings. Use --overwrite or a new directory.'
+                            )
+                    censored_path.parent.mkdir(parents=True, exist_ok=True)
+                    # Preserve baseline, regressors, and their sidecars for either representation.
+                    for artifact in Path(temporary_workspace.name).iterdir():
+                        if artifact != denoised_path:
+                            shutil.copy2(artifact, censored_path.parent / artifact.name)
+                    nib.save(censor.apply_to_image(denoised_img), censored_path)
+                    mapping_path = _save_censoring_sidecar(
+                        censored_path, censoring_summary, config, source_path=func_path,
+                        tr=censor.tr, processing_metadata=history,
                     )
-
-                    censoring_entity = censor.get_censoring_entity()
-                    if censoring_entity:
-                        file_entities['censoring'] = censoring_entity
-
-                    # Save censored image
-                    censored_img = censor.apply_to_image(denoised_img)
-                    censored_path = _get_output_path(
-                        output_dir, file_entities, "censored", "bold", ".nii.gz",
+                    uncensored_path = _get_output_path(
+                        output_dir, file_entities, "uncensored", "bold", ".nii.gz",
                         label=config.label, subfolder="func"
                     )
-                    censored_path.parent.mkdir(parents=True, exist_ok=True)
-                    nib.save(censored_img, censored_path)
-
-                    # Save censoring sidecar
-                    _save_censoring_sidecar(censored_path, censoring_summary, config)
-
+                    if config.censoring.save_uncensored:
+                        nib.save(denoised_img, uncensored_path)
+                        outputs.setdefault('uncensored', []).append(uncensored_path)
+                        _write_uncensored_sidecar(
+                            uncensored_path, mapping_path, source_path=func_path,
+                            tr=censor.tr, processing_metadata=history,
+                        )
+                    elif config.overwrite:
+                        for obsolete in (uncensored_path, uncensored_path.with_suffix('').with_suffix('.json')):
+                            obsolete.unlink(missing_ok=True)
+                    if config.overwrite:
+                        # Old releases exposed an unmasked full-length desc-denoised image.
+                        for obsolete in (legacy_denoised_path, legacy_denoised_path.with_suffix('').with_suffix('.json')):
+                            obsolete.unlink(missing_ok=True)
                     outputs['censored'].append(censored_path)
 
                 # --- Generate HTML Report ---
@@ -411,6 +474,8 @@ def run_denoising_pipeline(
                     denoising_histogram_data=denoising_histogram_data,
                     resampling_info=resampling_info,
                 )
+                if temporary_workspace is not None:
+                    temporary_workspace.cleanup()
 
         # Copy masks for the last subject processed
         if current_subject is not None and fmriprep_dir:
@@ -465,10 +530,13 @@ def _apply_temporal_censoring(
     else:
         if len(denoised_img.header.get_zooms()) > 3:
             tr = float(denoised_img.header.get_zooms()[3])
+            unit = denoised_img.header.get_xyzt_units()[1]
+            tr *= {'msec': .001, 'usec': .000001}.get(unit, 1.)
         else:
-            tr = 2.0
-            logger.warning(f"Could not determine TR, assuming {tr}s")
+            raise PreprocessingError('Censoring requires a known TR in seconds; provide a RepetitionTime sidecar')
 
+    if not np.isfinite(tr) or tr <= 0:
+        raise PreprocessingError('Censoring requires a finite positive TR in seconds')
     logger.info(f"Functional data: {n_volumes} volumes, TR={tr}s")
 
     censor = TemporalCensor(
@@ -512,17 +580,52 @@ def _save_censoring_sidecar(
     censored_path: Path,
     censoring_summary: Dict,
     config: DenoisingConfig,
-) -> None:
+    source_path: Path,
+    tr: float,
+    processing_metadata: Optional[Dict] = None,
+) -> Path:
     """Save censoring metadata as JSON sidecar."""
-    import json
+    mapping_path = censored_path.with_name(censored_path.name.replace("_desc-censored_bold.nii.gz", "_desc-samplemask_timeseries.tsv"))
+    mapping_json_path = mapping_path.with_suffix('.json')
+    mask = np.asarray(censoring_summary['mask'], dtype=bool)
+    mapping = pd.DataFrame({
+        'original_index': np.arange(mask.size, dtype=int),
+        'time_seconds': np.arange(mask.size, dtype=float) * float(tr),
+        'keep': mask.astype(int),
+        'exclusion_reason': [
+            ';'.join(censoring_summary.get('reasons', {}).get(str(index), []))
+            for index in range(mask.size)
+        ],
+    })
+    mapping.to_csv(mapping_path, sep='\t', index=False)
+    mapping_json = {
+        'ContractVersion': '1.0.0',
+        'Description': 'Original-volume keep/drop mapping for a fmridenoiser censored derivative',
+        'Columns': {
+            'original_index': 'zero-based index in SourceImage',
+            'time_seconds': 'acquisition time relative to the first stored input volume',
+            'keep': '1 for retained, 0 for excluded',
+            'exclusion_reason': 'semicolon-separated reasons, empty when retained',
+        },
+        'SourceImage': str(source_path),
+        'SourceImageSHA256': sha256_file(source_path),
+        'OriginalVolumes': int(mask.size),
+        'RepetitionTime': float(tr),
+        'TR': float(tr),
+        'TimeOrigin': 'first stored input volume',
+    }
+    with mapping_json_path.open('w') as f:
+        json.dump(mapping_json, f, indent=2)
 
-    sidecar = {
+    sidecar = dict(processing_metadata or {})
+    sidecar.update({
+        'Representation': 'physically_censored',
         'Description': 'Temporally censored denoised fMRI data produced by fmridenoiser',
         'CensoringEnabled': True,
         'DropInitialVolumes': config.censoring.drop_initial_volumes,
         'MotionCensoring': {
             'Enabled': config.censoring.motion_censoring.enabled,
-            'FDThreshold_cm': config.censoring.motion_censoring.fd_threshold if config.censoring.motion_censoring.enabled else None,
+            'FDThreshold_mm': config.censoring.motion_censoring.fd_threshold if config.censoring.motion_censoring.enabled else None,
             'FDColumn': config.censoring.motion_censoring.fd_column if config.censoring.motion_censoring.enabled else None,
             'ExtendBefore': config.censoring.motion_censoring.extend_before if config.censoring.motion_censoring.enabled else None,
             'ExtendAfter': config.censoring.motion_censoring.extend_after if config.censoring.motion_censoring.enabled else None,
@@ -533,12 +636,42 @@ def _save_censoring_sidecar(
         'VolumesCensored': censoring_summary['n_censored'],
         'FractionRetained': censoring_summary['fraction_retained'],
         'ReasonCounts': censoring_summary.get('reason_counts', {}),
-    }
+        'SampleMask': str(mapping_path.name),
+        'SourceImage': str(source_path),
+        'TR': float(tr),
+        'RepetitionTime': float(tr),
+        'SourceImageSHA256': sha256_file(source_path),
+        'SampleMaskSHA256': sha256_file(mapping_path),
+        'DenoisedImageSHA256': sha256_file(censored_path),
+    })
 
     sidecar_path = censored_path.with_suffix('').with_suffix('.json')
     sidecar_path.parent.mkdir(parents=True, exist_ok=True)
     with sidecar_path.open('w') as f:
         json.dump(sidecar, f, indent=2)
+    return mapping_path
+
+
+def _write_uncensored_sidecar(
+    uncensored_path: Path,
+    mapping_path: Path,
+    source_path: Path,
+    tr: float,
+    processing_metadata: Optional[Dict] = None,
+) -> None:
+    """Preserve all cleaning history while linking the original-time mask."""
+    metadata = dict(processing_metadata or {})
+    metadata.update({
+        'Description': 'Full-length cleaned fMRI data with explicit excluded placeholders',
+        'Representation': 'full_length_censor_aware',
+        'CensoredValues': 'NaN placeholders; excluded positions must not enter downstream fitting or filtering',
+        'SampleMask': mapping_path.name,
+        'SampleMaskSHA256': sha256_file(mapping_path),
+        'SourceImage': str(source_path), 'SourceImageSHA256': sha256_file(source_path),
+        'RepetitionTime': float(tr), 'TR': float(tr),
+        'DenoisedImageSHA256': sha256_file(uncensored_path),
+    })
+    uncensored_path.with_suffix('').with_suffix('.json').write_text(json.dumps(metadata, indent=2))
 
 
 def _generate_denoising_report(
@@ -660,6 +793,15 @@ def _build_cli_command(
 
     if config.low_pass is not None:
         parts.append(f"--low-pass {config.low_pass}")
+
+    if config.temporal_filtering.enabled:
+        parts.append("--temporal-filtering")
+        if config.temporal_filtering.sigma_seconds is not None:
+            parts.append(f"--temporal-filter-sigma {config.temporal_filtering.sigma_seconds}")
+        if config.temporal_filtering.restore_dc:
+            parts.append("--temporal-filter-restore-dc")
+        else:
+            parts.append("--no-temporal-filter-restore-dc")
 
     if config.harmonize_geometry:
         parts.append("--harmonize-geometry")

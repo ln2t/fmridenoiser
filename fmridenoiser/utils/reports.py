@@ -645,8 +645,8 @@ class DenoisingReportGenerator:
             if self.config.censoring.motion_censoring.enabled:
                 threshold = self.config.censoring.motion_censoring.fd_threshold
                 ax1.axhline(y=threshold, color='#ef4444', linewidth=1, linestyle='--',
-                           label=f'Threshold ({threshold} cm)')
-            ax1.set_ylabel('FD (cm)')
+                           label=f'Threshold ({threshold} mm)')
+            ax1.set_ylabel('FD (mm)')
             ax1.legend(fontsize=8)
         else:
             ax1.text(0.5, 0.5, 'FD data not available', transform=ax1.transAxes, ha='center')

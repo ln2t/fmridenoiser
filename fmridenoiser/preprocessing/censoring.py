@@ -108,8 +108,14 @@ class TemporalCensor:
                 f"Available motion-related columns: {available}"
             )
         
+        if len(confounds_df) != self.n_volumes:
+            raise PreprocessingError('FD confounds must contain one row per original volume')
         fd_values = confounds_df[mc.fd_column].values
-        fd_values = np.nan_to_num(fd_values, nan=0.0)
+        fd_values = np.asarray(fd_values, dtype=float).copy()
+        if fd_values.size and np.isnan(fd_values[0]):
+            fd_values[0] = 0.0  # fMRIPrep has no displacement estimate for the first frame.
+        if not np.isfinite(fd_values).all() or np.any(fd_values < 0):
+            raise PreprocessingError('FD must be finite nonnegative mm values (only first-frame NaN is allowed)')
         
         high_motion = fd_values > mc.fd_threshold
         
@@ -128,18 +134,17 @@ class TemporalCensor:
                 if self.mask[i]:
                     n_censored += 1
                 self.mask[i] = False
-                self._add_censoring_reason(i, f"motion_fd>{mc.fd_threshold}cm")
+                self._add_censoring_reason(i, f"motion_fd>{mc.fd_threshold}mm")
         
         try:
-            mm_equiv = float(mc.fd_threshold) * 10.0
             self._logger.info(
                 f"Temporal censoring: marked {n_censored} volumes for motion "
-                f"(FD > {mc.fd_threshold} cm ({mm_equiv:.2f} mm))"
+                f"(FD > {mc.fd_threshold} mm)"
             )
         except Exception:
             self._logger.info(
                 f"Temporal censoring: marked {n_censored} volumes for motion "
-                f"(FD > {mc.fd_threshold} cm)"
+                f"(FD > {mc.fd_threshold} mm)"
             )
         return n_censored
     
@@ -214,7 +219,10 @@ class TemporalCensor:
                 f"Found columns: {list(mask_df.columns)}"
             )
         
-        custom_mask = mask_df['censor'].values.astype(bool)
+        values = mask_df['censor'].values
+        if not np.isfinite(values).all() or not np.isin(values, [0, 1]).all():
+            raise PreprocessingError('Custom censor mask must contain only finite binary 0/1 values')
+        custom_mask = values.astype(bool)
         
         if len(custom_mask) != self.n_volumes:
             raise PreprocessingError(
@@ -337,6 +345,10 @@ class TemporalCensor:
             'fraction_retained': float(n_retained / self.n_volumes),
             'reason_counts': reason_counts,
             'mask': self.mask.tolist(),
+            'reasons': {
+                str(index): reasons
+                for index, reasons in self.censoring_log.items()
+            },
         }
         
         if hasattr(self, '_warnings') and self._warnings:

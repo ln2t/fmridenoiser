@@ -11,7 +11,7 @@ class MotionCensoringConfig:
     
     Attributes:
         enabled: Whether motion censoring is enabled.
-        fd_threshold: Framewise displacement threshold in cm (fMRIPrep reports FD in cm).
+        fd_threshold: Framewise displacement threshold in mm (fMRIPrep reports FD in mm).
         fd_column: Column name for FD in confounds file.
         extend_before: Also censor N volumes before high-motion.
         extend_after: Also censor N volumes after high-motion.
@@ -49,6 +49,21 @@ class CensoringConfig:
     min_volumes_retained: int = 50
     min_fraction_retained: float = 0.3
     warn_fraction_retained: float = 0.5
+    save_uncensored: bool = False
+
+
+@dataclass
+class TemporalFilteringConfig:
+    """Configuration for optional post-denoising temporal filtering.
+
+    Attributes:
+        enabled: Whether Gaussian temporal filtering is enabled.
+        sigma_seconds: Gaussian sigma in seconds.
+        restore_dc: Whether to restore the original DC component after filtering.
+    """
+    enabled: bool = False
+    sigma_seconds: Optional[float] = None
+    restore_dc: bool = True
 
 
 @dataclass
@@ -68,6 +83,7 @@ class DenoisingConfig:
         low_pass: Low-pass filter cutoff in Hz (optional)
         zscore: Whether to z-score voxel time series during denoising
         detrend: Whether to detrend voxel time series during denoising
+        temporal_filtering: Optional post-denoising Gaussian temporal filtering
         ica_aroma: Use ICA-AROMA denoised files
         harmonize_geometry: Check geometry across all functional images and
             resample to a reference geometry when needed
@@ -94,6 +110,7 @@ class DenoisingConfig:
     low_pass: Optional[float] = None
     zscore: bool = False
     detrend: bool = False
+    temporal_filtering: TemporalFilteringConfig = field(default_factory=TemporalFilteringConfig)
     ica_aroma: bool = False
     harmonize_geometry: bool = False
     reference_functional_file: str = "first_functional_file"
@@ -120,7 +137,23 @@ class DenoisingConfig:
             validator.validate_alpha(self.high_pass, "high_pass")
         if self.low_pass is not None:
             validator.validate_alpha(self.low_pass, "low_pass")
+        if self.temporal_filtering.sigma_seconds is not None:
+            validator.validate_positive(
+                self.temporal_filtering.sigma_seconds,
+                "temporal_filtering.sigma_seconds",
+            )
+        if self.temporal_filtering.enabled and self.temporal_filtering.sigma_seconds is None:
+            validator.errors.append(
+                "temporal_filtering.sigma_seconds must be set when temporal_filtering.enabled is true"
+            )
         
+        if self.temporal_filtering.enabled and self.censoring.enabled:
+            validator.errors.append('Gaussian temporal filtering with censoring is unsupported; use --high-pass/--low-pass or disable Gaussian filtering')
+        if self.temporal_filtering.enabled and (self.high_pass is not None or self.low_pass is not None):
+            validator.errors.append('Choose one temporal filter family: Gaussian or Butterworth')
+        if self.high_pass is not None and self.low_pass is not None and self.high_pass >= self.low_pass:
+            validator.errors.append('high_pass must be less than low_pass')
+
         # Validate ICA-AROMA incompatibility with motion parameters
         if self.ica_aroma:
             motion_params = ["trans_x", "trans_y", "trans_z", "rot_x", "rot_y", "rot_z"]

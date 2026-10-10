@@ -11,7 +11,7 @@ class DenoisingStrategySpec:
     Attributes:
         confounds: List of confound column names to regress out.
         description: Human-readable description of the strategy.
-        fd_threshold: If set, enables motion censoring with this FD threshold (in cm).
+        fd_threshold: If set, enables motion censoring with this FD threshold (in mm).
         min_segment_length: Minimum contiguous segment length to keep after censoring.
         is_rigid: If True, manual --fd-threshold or --scrub options are not allowed.
     """
@@ -97,7 +97,7 @@ DENOISING_STRATEGIES: Dict[str, DenoisingStrategySpec] = {
         confounds=_CSF_DERIVATIVES + _WM_DERIVATIVES + _MOTION_24P,
         description=(
             "Scrubbing strategy: CSF (with derivatives) + WM (with derivatives) + "
-            "24 motion parameters + FD censoring (0.5 cm) + segment filtering (min 5 volumes)"
+            "24 motion parameters + FD censoring (0.5 mm) + segment filtering (min 5 volumes)"
         ),
         fd_threshold=0.5,
         min_segment_length=5,

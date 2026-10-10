@@ -48,8 +48,12 @@ def create_parser() -> argparse.ArgumentParser:
     {Colors.BOLD}Description:{Colors.END}
       fmridenoiser applies denoising (confound regression + temporal filtering)
             to fMRI data preprocessed with fMRIPrep. Temporal filtering is optional.
+                                                Cutoff-based filtering uses --high-pass/--low-pass (Hz cutoffs).
+                                                Gaussian filtering uses --temporal-filter-sigma (smooth high-pass-like trend removal).
+                                                Both methods can be combined, but that may yield unintuitive spectra.
                         Z-scoring is optional and disabled by default (enable with --zscore).
                         Detrending is optional and disabled by default (enable with --detrend).
+                                                Optional Gaussian temporal filtering can also be applied after denoising.
             It can also perform FD-based temporal censoring (motion scrubbing).
 
       Output denoised files are BIDS-compliant and can be used as input to
@@ -59,8 +63,9 @@ def create_parser() -> argparse.ArgumentParser:
       1. Discover preprocessed fMRI files from fMRIPrep
             2. Optionally harmonize image geometry across subjects
             3. Apply denoising (confound regression + bandpass filtering)
-            4. Optionally apply FD-based temporal censoring
-            5. Save BIDS-compliant denoised outputs with JSON sidecars
+            4. Optionally apply post-denoising Gaussian temporal filtering
+            5. Optionally apply FD-based temporal censoring
+            6. Save BIDS-compliant denoised outputs with JSON sidecars
     """)
 
     epilog = textwrap.dedent(f"""
@@ -85,6 +90,10 @@ def create_parser() -> argparse.ArgumentParser:
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --high-pass 0.008 --low-pass 0.1
 
+      {Colors.YELLOW}# Combining cutoff-based and Gaussian filtering is allowed but may produce unintuitive spectra{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --high-pass 0.008 --low-pass 0.1 --temporal-filter-sigma 12
+
       {Colors.YELLOW}# Enable z-scoring during denoising{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --zscore
@@ -92,6 +101,14 @@ def create_parser() -> argparse.ArgumentParser:
       {Colors.YELLOW}# Enable detrending during denoising{Colors.END}
       fmridenoiser /data/bids /data/derivatives/denoised participant \
           --detrend
+
+      {Colors.YELLOW}# Apply post-denoising Gaussian temporal filtering with DC restoration{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --temporal-filter-sigma 12 --temporal-filter-restore-dc
+
+      {Colors.YELLOW}# Apply post-denoising Gaussian temporal filtering without DC restoration{Colors.END}
+      fmridenoiser /data/bids /data/derivatives/denoised participant \
+          --temporal-filter-sigma 12 --no-temporal-filter-restore-dc
 
         {Colors.YELLOW}# Enable geometry harmonization{Colors.END}
         fmridenoiser /data/bids /data/derivatives/denoised participant \
@@ -120,7 +137,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     {Colors.BOLD}Motion Censoring:{Colors.END}
 
-      {Colors.YELLOW}# Apply FD-based censoring at 0.5 cm threshold{Colors.END}
+    {Colors.YELLOW}# Apply FD-based censoring at 0.5 mm threshold{Colors.END}
       fmridenoiser /data/bids /data/output participant \\
           --strategy csfwm_6p --fd-threshold 0.5
 
@@ -157,7 +174,7 @@ def create_parser() -> argparse.ArgumentParser:
       {Colors.CYAN}csfwm_24p{Colors.END}      CSF + WM + 24 motion params (6 + deriv + squares)
       {Colors.CYAN}compcor_6p{Colors.END}     6 aCompCor components + 6 motion params
       {Colors.CYAN}simpleGSR{Colors.END}      Global + CSF + WM + 24 motion (preserves time series)
-      {Colors.CYAN}scrubbing5{Colors.END}     CSF/WM derivatives + 24 motion + FD=0.5cm + scrub=5
+    {Colors.CYAN}scrubbing5{Colors.END}     CSF/WM derivatives + 24 motion + FD=0.5mm + scrub=5
 
     {Colors.BOLD}Note:{Colors.END} 'scrubbing5' includes FD censoring and cannot be combined with
     --fd-threshold or --scrub.
@@ -337,7 +354,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="high_pass",
-        help="High-pass filter cutoff in Hz. If omitted, high-pass filtering is disabled.",
+        help="Cutoff-based high-pass filter in Hz (hard frequency cutoff). If omitted, high-pass filtering is disabled.",
     )
 
     preproc.add_argument(
@@ -345,7 +362,7 @@ def create_parser() -> argparse.ArgumentParser:
         metavar="HZ",
         type=float,
         dest="low_pass",
-        help="Low-pass filter cutoff in Hz. If omitted, low-pass filtering is disabled.",
+        help="Cutoff-based low-pass filter in Hz (hard frequency cutoff). If omitted, low-pass filtering is disabled.",
     )
 
     preproc.add_argument(
@@ -358,6 +375,46 @@ def create_parser() -> argparse.ArgumentParser:
         "--detrend",
         action="store_true",
         help="Detrend voxel time series during denoising. Disabled by default.",
+    )
+
+    preproc.add_argument(
+        "--temporal-filtering",
+        action="store_true",
+        dest="temporal_filtering_enabled",
+        default=argparse.SUPPRESS,
+        help="Enable post-denoising Gaussian temporal filtering. Requires --temporal-filter-sigma or a config file value.",
+    )
+
+    preproc.add_argument(
+        "--no-temporal-filtering",
+        action="store_false",
+        dest="temporal_filtering_enabled",
+        default=argparse.SUPPRESS,
+        help="Disable post-denoising Gaussian temporal filtering, including config-defined values.",
+    )
+
+    preproc.add_argument(
+        "--temporal-filter-sigma",
+        metavar="SECONDS",
+        type=float,
+        dest="temporal_filter_sigma",
+        help="Gaussian sigma in seconds for optional post-denoising temporal filtering (smooth high-pass-like trend removal). Setting this enables the filter unless --no-temporal-filtering is also given. Combining this with --high-pass/--low-pass is allowed but may yield unintuitive spectra.",
+    )
+
+    preproc.add_argument(
+        "--temporal-filter-restore-dc",
+        action="store_true",
+        dest="temporal_filter_restore_dc",
+        default=argparse.SUPPRESS,
+        help="Restore the original DC component after post-denoising Gaussian temporal filtering.",
+    )
+
+    preproc.add_argument(
+        "--no-temporal-filter-restore-dc",
+        action="store_false",
+        dest="temporal_filter_restore_dc",
+        default=argparse.SUPPRESS,
+        help="Do not restore the original DC component after post-denoising Gaussian temporal filtering.",
     )
 
     preproc.add_argument(
@@ -387,12 +444,12 @@ def create_parser() -> argparse.ArgumentParser:
 
     censoring.add_argument(
         "--fd-threshold",
-        metavar="CM",
+        metavar="MM",
         type=float,
         dest="fd_threshold",
-        help="Enable motion censoring: remove volumes with framewise displacement "
-             "above this threshold (in cm). fMRIPrep reports FD in cm. "
-             "Typical values: 0.2-0.5 cm.",
+           help="Enable motion censoring: remove volumes with framewise displacement "
+               "above this threshold (in mm). fMRIPrep reports FD in mm. "
+               "Existing numeric thresholds are interpreted in mm.",
     )
 
     censoring.add_argument(
@@ -422,6 +479,12 @@ def create_parser() -> argparse.ArgumentParser:
         dest="drop_initial",
         default=0,
         help="Number of initial volumes to drop (dummy scans). Default: 0.",
+    )
+
+    censoring.add_argument(
+        "--save-uncensored",
+        action="store_true",
+        help="Also retain the full-length denoised image and its original time grid when censoring is enabled.",
     )
 
     return parser

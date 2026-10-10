@@ -128,6 +128,16 @@ def _build_config(args, logger: logging.Logger) -> DenoisingConfig:
     if hasattr(args, 'detrend') and args.detrend:
         config.detrend = True
 
+    if hasattr(args, 'temporal_filter_sigma') and args.temporal_filter_sigma is not None:
+        config.temporal_filtering.sigma_seconds = args.temporal_filter_sigma
+        config.temporal_filtering.enabled = True
+
+    if hasattr(args, 'temporal_filter_restore_dc'):
+        config.temporal_filtering.restore_dc = args.temporal_filter_restore_dc
+
+    if hasattr(args, 'temporal_filtering_enabled'):
+        config.temporal_filtering.enabled = args.temporal_filtering_enabled
+
     if hasattr(args, 'overwrite') and args.overwrite:
         config.overwrite = True
 
@@ -152,6 +162,9 @@ def _configure_censoring(args, config: DenoisingConfig, logger: logging.Logger) 
     has_fd = args.fd_threshold is not None
     has_scrub = args.scrub and args.scrub > 0
     has_drop = args.drop_initial and args.drop_initial > 0
+
+    if args.save_uncensored:
+        config.censoring.save_uncensored = True
 
     if not has_fd and not has_drop and not config.censoring.enabled:
         return
