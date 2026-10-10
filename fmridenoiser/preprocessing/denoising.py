@@ -229,8 +229,15 @@ def denoise_image(
             metadata['RegressorSources'] = regressor_sources
         if regressor_source_files:
             metadata['RegressorSourceFiles'] = regressor_source_files
-        _save_regressors_outputs(output_path, fit_confounds, fit_names, confound_names,
-                                 regressor_sources, regressor_source_files, confounds_path, True)
+        effective_confounds = None
+        if fit_confounds is not None:
+            # Export the actual filtered pre-projection nuisance values without
+            # losing their original rows when edge censoring trimmed the filter.
+            effective_confounds = np.full((n_volumes, fit_confounds.shape[1]), np.nan)
+            effective_confounds[keep] = fit_confounds[fit_keep]
+        _save_regressors_outputs(output_path, effective_confounds, fit_names, confound_names,
+                                 regressor_sources, regressor_source_files, confounds_path, True,
+                                 sample_mask=keep, t_r=t_r)
         if fit_confounds is not None:
             metadata['RegressorsFile'] = _get_regressors_output_paths(output_path)[0].name
         output_path.with_suffix('').with_suffix('.json').write_text(json.dumps(metadata, indent=2))
@@ -389,6 +396,8 @@ def _save_regressors_outputs(
     regressor_source_files: Optional[Dict[str, str]],
     default_source_file: Optional[Path],
     overwrite_existing: bool,
+    sample_mask: Optional[np.ndarray] = None,
+    t_r: Optional[float] = None,
 ) -> None:
     """Save BIDS-compliant regressors TSV and JSON sidecar for denoising outputs."""
     if confounds is None or not expanded_names:
@@ -420,7 +429,11 @@ def _save_regressors_outputs(
         'ExpandedConfounds': expanded_names,
         'RegressorSources': resolved_sources,
         'RegressorSourceFiles': resolved_source_files,
-        'Sampling': 'One row per fMRI volume',
+        'Sampling': 'One row per original acquired volume; excluded values are NaN placeholders',
+        'OriginalIndices': list(range(confounds.shape[0])),
+        'TimeSeconds': (np.arange(confounds.shape[0], dtype=float) * t_r).tolist() if t_r is not None else None,
+        'RetainedOriginalIndices': np.flatnonzero(sample_mask).tolist() if sample_mask is not None else list(range(confounds.shape[0])),
+        'ValuesDefinition': 'Effective temporally transformed nuisance values at retained observations, before centering, scaling and QR projection',
         'NRows': int(confounds.shape[0]),
         'NRegressors': int(len(expanded_names)),
     }

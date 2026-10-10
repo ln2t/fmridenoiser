@@ -97,12 +97,14 @@ The [machine-readable JSON schema](contracts/cleaned-bold-1.0.0.schema.json) def
 | `RepetitionTime` | Seconds, consistent with the normalized output NIfTI time units |
 | `TemporalProcessing` | Actual filter family, cutoffs/sigma, interpolation/edge policy, original-time drift, standardization and library version |
 | `Confounds`, `ExpandedConfounds` | Requested patterns and actual selected source columns |
-| `RegressorsFile` | Linked original-grid nuisance columns, when any are fitted |
+| `RegressorsFile` | Linked effective nuisance columns on the original grid, when any are fitted |
 | `SourceImage`, `SourceImageSHA256` | Source file identity |
 | `BaselineImageSHA256`, `SampleMaskSHA256`, `DenoisedImageSHA256` | Linked artifact content identities |
 | `ProcessingFingerprint` | Identity of input contents, nuisance values, mask, TR and numerical processing |
 
-Nuisance TSV rows retain the original acquisition grid. For Gaussian filtering, stored columns are the transformed pre-regression columns; for Butterworth, the stored source columns and recorded filter policy define the transformation. The baseline JSON also records source identity and confirms that excluded observations did not contribute. If geometric harmonization was used, metadata additionally distinguishes the original source from the processed spatial input.
+Nuisance TSV rows retain the original acquisition grid, even when filtering trimmed excluded leading or trailing positions. Retained rows contain the actual temporally transformed nuisance values before centering, scaling and QR projection; excluded rows contain NaN placeholders. The nuisance JSON explicitly records original row indices, times in seconds, retained original indices and the value definition. Generated linear drift is identified separately from source-file regressors. This export describes the effective cleaned-signal nuisance design and does not supply a complete reusable operator for joint fitting an arbitrary external target.
+
+The baseline JSON also records source identity and confirms that excluded observations did not contribute. If geometric harmonization was used, metadata additionally distinguishes the original source from the processed spatial input.
 
 `original_units` preserves the amplitude units of the incoming BOLD signal. It does not mean the cleaned time series retains its original mean: high-pass filtering and detrending can remove the DC component. Algorithms requiring a percentage denominator must use the linked, positive finite baseline in their analysis mask; they must not estimate that denominator from filtered residuals. Z-scored BOLD is dimensionless and cannot be converted to a percent response by simply dividing by this baseline. A consumer requiring original BOLD amplitude must reject `zscore_sample`.
 

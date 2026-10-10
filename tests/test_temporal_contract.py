@@ -234,3 +234,24 @@ def test_output_filename_keeps_acquisition_reconstruction_echo_and_unknown_entit
     result = _get_output_path(tmp_path, _extract_entities_from_path(source), "denoised", "bold", ".nii.gz")
     for token in ["acq-fast", "rec-moco", "dir-AP", "echo-1", "part-mag", "res-2", "custom-a"]:
         assert token in result.name
+
+
+def test_effective_filtered_nuisance_exports_original_grid_after_edge_censoring(tmp_path):
+    _, _, source, confounds, _ = fixture_dataset(tmp_path)
+    keep = np.ones(120, bool)
+    keep[[0, 1, 40, 118, 119]] = False
+    out = tmp_path / "desc-clean_bold.nii.gz"
+    denoise_image(source, confounds, ["trans_x"], .01, .1, False, True, out,
+                  logging.getLogger("test"), t_r=3., sample_mask=keep)
+    metadata = json.loads(out.with_suffix("").with_suffix(".json").read_text())
+    design_path = out.parent / metadata["RegressorsFile"]
+    design = pd.read_csv(design_path, sep="\t")
+    design_meta = json.loads(design_path.with_suffix(".json").read_text())
+    assert len(design) == 120
+    assert np.isnan(design.to_numpy()[~keep]).all()
+    assert np.isfinite(design.to_numpy()[keep]).all()
+    assert design_meta["OriginalIndices"] == list(range(120))
+    assert design_meta["RetainedOriginalIndices"] == np.flatnonzero(keep).tolist()
+    np.testing.assert_array_equal(design_meta["TimeSeconds"], np.arange(120) * 3.)
+    assert "original_time_linear_drift" in design.columns
+    assert design_meta["RegressorSources"]["fmridenoiser_generated"] == ["original_time_linear_drift"]
